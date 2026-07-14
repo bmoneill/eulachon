@@ -1,5 +1,5 @@
 <div align="center">
-    <h1>eulachon: A universal git changelog generator</b></h1>
+    <h1>eulachon: A universal git changelog generator (WIP)</b></h1>
     <a href="https://github.com/bmoneill/eulachon/actions/workflows/bandit.yml">
         <img alt="Bandit Status" src="https://github.com/bmoneill/eulachon/actions/workflows/bandit.yml/badge.svg?branch=main" />
     </a>
