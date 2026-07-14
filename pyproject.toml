@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eulachon"
+version = "0.1.0"
+description = "Generate changelogs from git diffs using LLM APIs (Claude or OpenAI)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    {name = "Ben O'Neill", email = "ben@oneill.sh"},
+]
+requires-python = ">=3.9"
+dependencies = [
+    "gitpython>=3.1.0",
+]
+
+[project.optional-dependencies]
+claude = ["anthropic>=0.40.0"]
+openai = ["openai>=1.0.0"]
+all = ["anthropic>=0.40.0", "openai>=1.0.0"]
+
+[project.scripts]
+eulachon = "eulachon:main"
+
+[project.urls]
+Homepage = "https://github.com/bmoneill/eulachon"
+Repository = "https://github.com/bmoneill/eulachon"
+
+[tool.setuptools]
+py-modules = ["eulachon"]
