@@ -1,5 +1,5 @@
 <div align="center">
-    <h1><b><a href="https://overachiever.io">eulachon</a>: A universal git changelog generator</b></h1>
+    <h1>eulachon: A universal git changelog generator</b></h1>
     <a href="https://github.com/bmoneill/eulachon/actions/workflows/bandit.yml">
         <img alt="Bandit Status" src="https://github.com/bmoneill/eulachon/actions/workflows/bandit.yml/badge.svg?branch=main" />
     </a>
@@ -9,6 +9,7 @@
     <a href="https://github.com/bmoneill/eulachon/actions/workflows/pytest.yml">
     <img alt="Pytest Status" src="https://github.com/bmoneill/eulachon/actions/workflows/pytest.yml/badge.svg?branch=main" />
     </a>
+    <img src="https://www.fisheries.noaa.gov/s3//styles/original/s3/dam-migration/640x427-eulachon.png?itok=X_SQdVFi" alt="Eulachon" width="160" height="106" />
 </div>
 
 ## Table of contents
@@ -21,11 +22,12 @@
 
 ## Overview
 
-This is a program that generates a developer-friendly changelog from a git
+Eulachon is a program that generates a developer-friendly changelog from a git
 repository, utilizing raw diffs and commit messages. It is designed to be
 simple, fast, and easy to use, with a focus on providing a clear and concise
 summary of changes made to the codebase. The changelog is generated in Markdown,
-making it easy to read and share with others.
+making it easy to read and share with others. Why "eulachon"? Because it sounds
+like "u-log-gen".
 
 ## Features
 
