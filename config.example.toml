@@ -1,0 +1,9 @@
+max_diff_lines = 3000
+
+anthropic_model = "claude-sonnet-4-6"
+anthropic_api_key=ANTHROPIC_API_KEY
+anthropic_api_key_env=ANTHROPIC_API_KEY_ENV_VAR # API key environment variable name (overrides api_key if set)
+
+openai_model = "gpt-5-mini"
+openai_api_key=OPENAI_API_KEY
+openai_api_key_env=OPENAI_API_KEY_ENV_VAR # API key environment variable name (overrides api_key if set)

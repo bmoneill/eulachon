@@ -14,9 +14,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import git
 
 from eulachon import (
-    DEFAULT_CLAUDE_MODEL,
-    DEFAULT_MAX_DIFF_LINES,
-    DEFAULT_OPENAI_MODEL,
+    CLAUDE_MODEL,
+    MAX_DIFF_LINES,
+    OPENAI_MODEL,
     build_prompt,
     generate_changelog,
     generate_with_claude,
@@ -261,13 +261,13 @@ class TestGenerateWithClaude(unittest.TestCase):
     def test_returns_response_text(self) -> None:
         mock_anthropic = _make_anthropic_mock("Generated changelog text")
         with patch.dict(sys.modules, {"anthropic": mock_anthropic}):
-            result = generate_with_claude("prompt", DEFAULT_CLAUDE_MODEL, "test-key")
+            result = generate_with_claude("prompt", CLAUDE_MODEL, "test-key")
         self.assertEqual(result, "Generated changelog text")
 
     def test_initializes_client_with_api_key(self) -> None:
         mock_anthropic = _make_anthropic_mock()
         with patch.dict(sys.modules, {"anthropic": mock_anthropic}):
-            generate_with_claude("prompt", DEFAULT_CLAUDE_MODEL, "my-api-key")
+            generate_with_claude("prompt", CLAUDE_MODEL, "my-api-key")
         mock_anthropic.Anthropic.assert_called_once_with(api_key="my-api-key")
 
     def test_passes_model_to_messages_create(self) -> None:
@@ -282,7 +282,7 @@ class TestGenerateWithClaude(unittest.TestCase):
         mock_anthropic = _make_anthropic_mock()
         mock_client = mock_anthropic.Anthropic.return_value
         with patch.dict(sys.modules, {"anthropic": mock_anthropic}):
-            generate_with_claude("my specific prompt", DEFAULT_CLAUDE_MODEL, "key")
+            generate_with_claude("my specific prompt", CLAUDE_MODEL, "key")
         call_kwargs = mock_client.messages.create.call_args[1]
         self.assertEqual(call_kwargs["messages"][0]["content"], "my specific prompt")
         self.assertEqual(call_kwargs["messages"][0]["role"], "user")
@@ -303,13 +303,13 @@ class TestGenerateWithOpenAI(unittest.TestCase):
     def test_returns_response_text(self) -> None:
         mock_openai = _make_openai_mock("OpenAI changelog")
         with patch.dict(sys.modules, {"openai": mock_openai}):
-            result = generate_with_openai("prompt", DEFAULT_OPENAI_MODEL, "test-key")
+            result = generate_with_openai("prompt", OPENAI_MODEL, "test-key")
         self.assertEqual(result, "OpenAI changelog")
 
     def test_initializes_client_with_api_key(self) -> None:
         mock_openai = _make_openai_mock()
         with patch.dict(sys.modules, {"openai": mock_openai}):
-            generate_with_openai("prompt", DEFAULT_OPENAI_MODEL, "my-openai-key")
+            generate_with_openai("prompt", OPENAI_MODEL, "my-openai-key")
         mock_openai.OpenAI.assert_called_once_with(api_key="my-openai-key")
 
     def test_passes_model_to_completions_create(self) -> None:
@@ -324,7 +324,7 @@ class TestGenerateWithOpenAI(unittest.TestCase):
         mock_openai = _make_openai_mock()
         mock_client = mock_openai.OpenAI.return_value
         with patch.dict(sys.modules, {"openai": mock_openai}):
-            generate_with_openai("my specific prompt", DEFAULT_OPENAI_MODEL, "key")
+            generate_with_openai("my specific prompt", OPENAI_MODEL, "key")
         call_kwargs = mock_client.chat.completions.create.call_args[1]
         self.assertEqual(call_kwargs["messages"][0]["content"], "my specific prompt")
         self.assertEqual(call_kwargs["messages"][0]["role"], "user")
@@ -448,7 +448,7 @@ class TestGenerateChangelog(unittest.TestCase):
         with patches[0], patches[1], patches[2]:
             generate_changelog(".", "main", "feat", "claude", api_key="key")
         _, used_model, _ = mock_gen.call_args[0]
-        self.assertEqual(used_model, DEFAULT_CLAUDE_MODEL)
+        self.assertEqual(used_model, CLAUDE_MODEL)
 
     @patch("eulachon.generate_with_openai", return_value="ok")
     @patch("eulachon.git.Repo")
@@ -460,7 +460,7 @@ class TestGenerateChangelog(unittest.TestCase):
         with patches[0], patches[1], patches[2]:
             generate_changelog(".", "main", "feat", "openai", api_key="key")
         _, used_model, _ = mock_gen.call_args[0]
-        self.assertEqual(used_model, DEFAULT_OPENAI_MODEL)
+        self.assertEqual(used_model, OPENAI_MODEL)
 
     @patch("eulachon.generate_with_claude", return_value="ok")
     @patch("eulachon.git.Repo")

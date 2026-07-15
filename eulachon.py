@@ -16,10 +16,14 @@ import textwrap
 from typing import Optional
 
 import git
+import toml
 
-DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-6"
-DEFAULT_OPENAI_MODEL = "gpt-5-mini"
-DEFAULT_MAX_DIFF_LINES = 3000
+CLAUDE_MODEL = "claude-sonnet-4-6"
+OPENAI_MODEL = "gpt-5-mini"
+MAX_DIFF_LINES = 3000
+
+ANTHROPIC_S = "anthropic"
+OPENAI_S = "openai"
 
 
 def get_commits_between(repo: git.Repo, base: str, head: str) -> list[git.Commit]:
@@ -54,7 +58,7 @@ def get_diff(
     repo: git.Repo,
     base: str,
     head: str,
-    max_lines: int = DEFAULT_MAX_DIFF_LINES,
+    max_lines: int = MAX_DIFF_LINES,
 ) -> tuple[str, bool]:
     """Return the unified diff between base and head, truncated to max_lines.
 
@@ -218,7 +222,7 @@ def generate_changelog(
     provider: str,
     model: Optional[str] = None,
     api_key: Optional[str] = None,
-    max_diff_lines: int = DEFAULT_MAX_DIFF_LINES,
+    max_diff_lines: int = MAX_DIFF_LINES,
 ) -> str:
     """Generate a changelog for changes between base and head in a git repository.
 
@@ -256,7 +260,7 @@ def generate_changelog(
             )
 
     if model is None:
-        model = DEFAULT_CLAUDE_MODEL if provider == "claude" else DEFAULT_OPENAI_MODEL
+        model = CLAUDE_MODEL if provider == "claude" else OPENAI_MODEL
 
     try:
         repo = git.Repo(repo_path, search_parent_directories=True)
@@ -275,8 +279,91 @@ def generate_changelog(
         return generate_with_openai(prompt, model, api_key)
 
 
+### CONFIG STUFF ###
+
+
+def load_config(config_file: str = DEFAULT_CONFIG_FILE) -> dict:
+    """Load configuration from a TOML file.
+
+    Args:
+        config_file: Path to the TOML configuration file.
+    """
+    if not os.path.exists(config_file):
+        return write_default_config(config_file)
+
+    with open(config_file, "r", encoding="utf-8") as f:
+        config = toml.load(f)
+    return config
+
+
+def write_default_config(config_file: str = DEFAULT_CONFIG_FILE) -> dict:
+    """Write the default configuration to a TOML file and return
+    the default configuration as a dict.
+
+    Args:
+        config_file: Path to the TOML configuration file.
+    """
+    default_config = {
+        "max_diff_lines": MAX_DIFF_LINES,
+        "anthropic_model": CLAUDE_MODEL,
+        "anthropic_api_key": "PUT_ANTHROPIC_API_KEY_HERE",
+        "anthropic_api_key_env": "PUT_ANTHROPIC_API_KEY_ENV_VAR_HERE",
+        "openai_model": OPENAI_MODEL,
+        "openai_api_key": "PUT_OPENAI_API_KEY_HERE",
+        "openai_api_key_env": "PUT_OPENAI_API_KEY_ENV_VAR_HERE",
+    }
+    try:
+        with open(config_file, "w", encoding="utf-8") as f:
+            toml.dump(default_config, f)
+    except Exception as e:
+        print(
+            f"Warning: Could not write default config to {config_file}: {e}",
+            file=sys.stderr,
+        )
+    else:
+        print(
+            f"Default config written to {config_file}. Please edit it with your API keys."
+        )
+        exit(0)
+
+
 def main() -> None:
     """Entry point for the CLI."""
+    config_file = os.path.expanduser("~/.config/eulachon/config.toml")
+    config = load_config(config_file)
+    api_key = None
+    provider: str = ""
+
+    # Default to whichever provider has an API key set, or exit with an error if neither is set.
+    if (
+        config["anthropic_api_key"] is None
+        and config["anthropic_api_key_env_var"] is None
+    ):
+        if (
+            config["openai_api_key"] is None
+            and config["openai_api_key_env_var"] is None
+        ):
+            print(
+                f"Error: No API keys found in {config_file}. Please edit the file with your API keys.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        else:
+            provider = "openai"
+            api_key = (
+                os.environ.get(config["openai_api_key_env_var"])
+                or config["openai_api_key"]
+            )
+            model = config["openai_model"]
+    else:
+        provider = "anthropic"
+        api_key = (
+            os.environ.get(config["anthropic_api_key_env_var"])
+            or config["anthropic_api_key"]
+        )
+        model = config["anthropic_model"]
+
+    # Parse args
     parser = argparse.ArgumentParser(
         prog="eulachon",
         description="Generate a changelog from git diffs using an LLM.",
@@ -312,31 +399,34 @@ def main() -> None:
     )
     parser.add_argument(
         "--provider",
-        required=True,
-        choices=["claude", "openai"],
+        default=provider,
+        type=str,
+        required=False,
+        choices=[ANTHROPIC_S, OPENAI_S],
         help="LLM provider to use for generation",
     )
     parser.add_argument(
         "--model",
-        default=None,
+        default=model,
+        required=False,
         metavar="NAME",
         help=(
-            f"model to use (default: {DEFAULT_CLAUDE_MODEL!r} for claude, "
-            f"{DEFAULT_OPENAI_MODEL!r} for openai)"
+            f"model to use (default: {CLAUDE_MODEL!r} for claude, "
+            f"{OPENAI_MODEL!r} for openai)"
         ),
     )
     parser.add_argument(
         "--api-key",
-        default=None,
+        default=api_key,
         metavar="KEY",
-        help="API key (default: read from ANTHROPIC_API_KEY or OPENAI_API_KEY env var)",
+        help="API key",
     )
     parser.add_argument(
         "--max-diff-lines",
         type=int,
-        default=DEFAULT_MAX_DIFF_LINES,
+        default=config["max_diff_lines"],
         metavar="N",
-        help=f"max diff lines to send to the LLM (default: {DEFAULT_MAX_DIFF_LINES})",
+        help="max diff lines to send to the LLM",
     )
     parser.add_argument(
         "--output",
@@ -346,6 +436,21 @@ def main() -> None:
     )
 
     args = parser.parse_args()
+
+    if args.api_key is None:
+        print("Error: No API key provided")
+        sys.exit(1)
+    elif args.provider is None:
+        print("Error: No provider specified. Check your config and CLI arguments.")
+        sys.exit(1)
+    elif args.api_key is None:
+        print(
+            "Error: No API key found. Check your config, CLI args, and environment variables."
+        )
+        sys.exit(1)
+    elif args.model is None:
+        print("Error: No model specified. Check your config and CLI arguments.")
+        sys.exit(1)
 
     try:
         changelog = generate_changelog(
