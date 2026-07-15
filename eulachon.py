@@ -334,6 +334,15 @@ def main() -> None:
     api_key = None
     provider: str = ""
 
+    for key in [
+        "anthropic_api_key",
+        "anthropic_api_key_env_var",
+        "openai_api_key",
+        "openai_api_key_env_var",
+    ]:
+        if config.get(key) and config[key].lower() == "none":
+            config[key] = None
+
     # Default to whichever provider has an API key set, or exit with an error if neither is set.
     if (
         config["anthropic_api_key"] is None
@@ -443,7 +452,7 @@ def main() -> None:
     elif args.provider is None:
         print("Error: No provider specified. Check your config and CLI arguments.")
         sys.exit(1)
-    elif args.api_key is None:
+    elif args.api_key is None or args.api_key.lower() == "none":
         print(
             "Error: No API key found. Check your config, CLI args, and environment variables."
         )
