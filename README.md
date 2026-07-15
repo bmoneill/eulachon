@@ -33,6 +33,7 @@ like "u-log-gen".
 - Generates a changelog between two branches
 - Supports both OpenAI and Anthropic LLMs (utilizing wallet-friendly models by default)
 - Supports Markdown output
+- TOML configuration file
 
 ## Usage
 
@@ -45,13 +46,42 @@ pip install "eulachon[openai]"   # OpenAI
 pip install "eulachon[all]"      # both
 ```
 
-### API key
+After first running eulachon, a configuration file will be generated at
+`~/.config/eulachon/config.toml`. You must edit this file to set your default
+provider, model, and API key before running eulachon again. If you wish to only
+use one provider, you can set the other provider's API key and API key
+environment variable values to "none" to disable it. If both an environment
+variable and an API key in the config file are set, the environment variable
+will take precedence.
 
-First, set the environment variable for whichever provider you use:
+### Config File Example
 
-```bash
-export ANTHROPIC_API_KEY=YOUR_API_KEY
-export OPENAI_API_KEY=YOUR_API_KEY
+````toml
+# Maximum line count for a diff to be sent to the LLM. If the diff exceeds this
+# number of lines, it will be truncated.
+max_diff_lines = 3000
+
+### Anthropic configuration ###
+
+# Default model
+anthropic_model = "claude-sonnet-4-6"
+
+# API key environment variable name
+# overrides anthropic_api_key if set
+anthropic_api_key_env=ANTHROPIC_API_KEY_ENV_VAR
+anthropic_api_key=ANTHROPIC_API_KEY
+
+### OpenAI configuration ###
+
+# Default model
+openai_model = "gpt-5-mini"
+
+# API key environment variable name
+# overrides openai_api_key if set, set to "none" to disable OpenAI
+openai_api_key_env="none"
+
+# API key string (set to "none" to disable OpenAI)
+openai_api_key="none"
 ```
 
 ### Basic examples
@@ -64,8 +94,8 @@ eulachon --base main --head feature/my-feature --provider claude
 eulachon --base v1.0.0 --head v1.1.0 --provider openai --output CHANGELOG.md
 
 # Summarise everything not yet on main (useful before opening a PR)
-eulachon --base main --head HEAD --provider claude
-```
+eulachon --base main --head HEAD
+````
 
 ### All options
 
