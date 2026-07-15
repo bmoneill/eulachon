@@ -220,9 +220,9 @@ def generate_changelog(
     base: str,
     head: str,
     provider: str,
-    model: Optional[str] = None,
-    api_key: Optional[str] = None,
-    max_diff_lines: int = MAX_DIFF_LINES,
+    model: str,
+    api_key: str,
+    max_diff_lines: int,
 ) -> str:
     """Generate a changelog for changes between base and head in a git repository.
 
@@ -232,8 +232,7 @@ def generate_changelog(
         head: Head branch or ref to compare against base (e.g. 'feature/x', 'HEAD').
         provider: LLM provider to use: 'claude' or 'openai'.
         model: Model name override. Uses the provider's default model if None.
-        api_key: API key for the provider. Reads from the appropriate environment
-            variable (ANTHROPIC_API_KEY or OPENAI_API_KEY) if None.
+        api_key: API key for the provider.
         max_diff_lines: Maximum number of unified diff lines to include in the prompt.
 
     Returns:
@@ -245,23 +244,6 @@ def generate_changelog(
         EnvironmentError: If no API key is provided and the environment variable is unset.
         ImportError: If the required provider package is not installed.
     """
-    provider = provider.lower()
-    if provider not in ("claude", "openai"):
-        raise ValueError(
-            f"Unsupported provider '{provider}'. Choose 'claude' or 'openai'."
-        )
-
-    if api_key is None:
-        env_var = "ANTHROPIC_API_KEY" if provider == "claude" else "OPENAI_API_KEY"
-        api_key = os.environ.get(env_var)
-        if not api_key:
-            raise EnvironmentError(
-                f"No API key provided and {env_var} environment variable is not set."
-            )
-
-    if model is None:
-        model = CLAUDE_MODEL if provider == "claude" else OPENAI_MODEL
-
     try:
         repo = git.Repo(repo_path, search_parent_directories=True)
     except git.InvalidGitRepositoryError:
@@ -273,7 +255,7 @@ def generate_changelog(
 
     prompt = build_prompt(commits, stat, diff, diff_truncated, base, head)
 
-    if provider == "claude":
+    if provider == ANTHROPIC_S:
         return generate_with_claude(prompt, model, api_key)
     else:
         return generate_with_openai(prompt, model, api_key)
@@ -282,7 +264,7 @@ def generate_changelog(
 ### CONFIG STUFF ###
 
 
-def load_config(config_file: str = DEFAULT_CONFIG_FILE) -> dict:
+def load_config(config_file: str) -> dict:
     """Load configuration from a TOML file.
 
     Args:
@@ -296,7 +278,7 @@ def load_config(config_file: str = DEFAULT_CONFIG_FILE) -> dict:
     return config
 
 
-def write_default_config(config_file: str = DEFAULT_CONFIG_FILE) -> dict:
+def write_default_config(config_file: str) -> dict:
     """Write the default configuration to a TOML file and return
     the default configuration as a dict.
 
@@ -313,6 +295,7 @@ def write_default_config(config_file: str = DEFAULT_CONFIG_FILE) -> dict:
         "openai_api_key_env": "PUT_OPENAI_API_KEY_ENV_VAR_HERE",
     }
     try:
+        os.makedirs(os.path.dirname(config_file), exist_ok=True)
         with open(config_file, "w", encoding="utf-8") as f:
             toml.dump(default_config, f)
     except Exception as e:
@@ -336,40 +319,46 @@ def main() -> None:
 
     for key in [
         "anthropic_api_key",
-        "anthropic_api_key_env_var",
+        "anthropic_api_key_env",
         "openai_api_key",
-        "openai_api_key_env_var",
+        "openai_api_key_env",
     ]:
         if config.get(key) and config[key].lower() == "none":
             config[key] = None
 
     # Default to whichever provider has an API key set, or exit with an error if neither is set.
-    if (
-        config["anthropic_api_key"] is None
-        and config["anthropic_api_key_env_var"] is None
-    ):
-        if (
-            config["openai_api_key"] is None
-            and config["openai_api_key_env_var"] is None
-        ):
+    if config["anthropic_api_key"] is None and config["anthropic_api_key_env"] is None:
+        if config["openai_api_key"] is None and config["openai_api_key_env"] is None:
             print(
-                f"Error: No API keys found in {config_file}. Please edit the file with your API keys.",
+                f"Error: No API keys found in {config_file}. Please add your API keys.",
                 file=sys.stderr,
             )
             sys.exit(1)
         else:
             provider = "openai"
-            api_key = (
-                os.environ.get(config["openai_api_key_env_var"])
-                or config["openai_api_key"]
-            )
+            if config["openai_api_key_env_var"] is not None:
+                api_key = os.environ.get(config["openai_api_key_env"])
+            elif config["openai_api_key"] is not None:
+                api_key = config["openai_api_key"]
+            else:
+                print(
+                    f"Error: No OpenAI API key found in {config_file} or environment variable.",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
             model = config["openai_model"]
     else:
         provider = "anthropic"
-        api_key = (
-            os.environ.get(config["anthropic_api_key_env_var"])
-            or config["anthropic_api_key"]
-        )
+        if config["anthropic_api_key_env"] is not None:
+            api_key = os.environ.get(config["anthropic_api_key_env"])
+        elif config["anthropic_api_key"] is not None:
+            api_key = config["anthropic_api_key"]
+        else:
+            print(
+                f"Error: No Anthropic API key found in {config_file} or environment variable.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
         model = config["anthropic_model"]
 
     # Parse args
@@ -388,6 +377,7 @@ def main() -> None:
               OPENAI_API_KEY      required when --provider openai
         """),
     )
+
     parser.add_argument(
         "--repo",
         default=".",
