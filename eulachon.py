@@ -244,6 +244,12 @@ def generate_changelog(
         EnvironmentError: If no API key is provided and the environment variable is unset.
         ImportError: If the required provider package is not installed.
     """
+
+    provider = provider.lower()
+    if provider not in (ANTHROPIC_S, OPENAI_S):
+        raise ValueError(
+            f"Invalid provider '{provider}'. Must be '{ANTHROPIC_S}' or '{OPENAI_S}'."
+        )
     try:
         repo = git.Repo(repo_path, search_parent_directories=True)
     except git.InvalidGitRepositoryError:

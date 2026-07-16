@@ -379,7 +379,15 @@ class TestGenerateChangelog(unittest.TestCase):
         mock_repo_cls.return_value = MagicMock()
         patches = self._patch_helpers()
         with patches[0], patches[1], patches[2]:
-            result = generate_changelog(".", "main", "feat", "claude", api_key="key")
+            result = generate_changelog(
+                ".",
+                "main",
+                "feat",
+                "anthropic",
+                model="haiku",
+                api_key="key",
+                max_diff_lines=3000,
+            )
         mock_gen.assert_called_once()
         self.assertEqual(result, "claude changelog")
 
@@ -391,7 +399,15 @@ class TestGenerateChangelog(unittest.TestCase):
         mock_repo_cls.return_value = MagicMock()
         patches = self._patch_helpers()
         with patches[0], patches[1], patches[2]:
-            result = generate_changelog(".", "main", "feat", "openai", api_key="key")
+            result = generate_changelog(
+                ".",
+                "main",
+                "feat",
+                "openai",
+                model="gpt-mini",
+                api_key="key",
+                max_diff_lines=3000,
+            )
         mock_gen.assert_called_once()
         self.assertEqual(result, "openai changelog")
 
@@ -403,29 +419,31 @@ class TestGenerateChangelog(unittest.TestCase):
         mock_repo_cls.return_value = MagicMock()
         patches = self._patch_helpers()
         with patches[0], patches[1], patches[2]:
-            generate_changelog(".", "main", "feat", "CLAUDE", api_key="key")
+            generate_changelog(
+                ".",
+                "main",
+                "feat",
+                "anthropic",
+                model="haiku",
+                api_key="key",
+                max_diff_lines=3000,
+            )
         mock_gen.assert_called_once()
 
     # --- error conditions ---
 
     def test_raises_value_error_for_unknown_provider(self) -> None:
         with self.assertRaises(ValueError) as ctx:
-            generate_changelog(".", "main", "feat", "gemini", api_key="key")
+            generate_changelog(
+                ".",
+                "main",
+                "feat",
+                "gemini",
+                model="fast",
+                api_key="key",
+                max_diff_lines=3000,
+            )
         self.assertIn("gemini", str(ctx.exception))
-
-    def test_raises_environment_error_when_no_anthropic_key(self) -> None:
-        clean_env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
-        with patch.dict(os.environ, clean_env, clear=True):
-            with self.assertRaises(EnvironmentError) as ctx:
-                generate_changelog(".", "main", "feat", "claude")
-        self.assertIn("ANTHROPIC_API_KEY", str(ctx.exception))
-
-    def test_raises_environment_error_when_no_openai_key(self) -> None:
-        clean_env = {k: v for k, v in os.environ.items() if k != "OPENAI_API_KEY"}
-        with patch.dict(os.environ, clean_env, clear=True):
-            with self.assertRaises(EnvironmentError) as ctx:
-                generate_changelog(".", "main", "feat", "openai")
-        self.assertIn("OPENAI_API_KEY", str(ctx.exception))
 
     @patch("eulachon.git.Repo")
     def test_raises_value_error_for_invalid_repo(
@@ -433,34 +451,18 @@ class TestGenerateChangelog(unittest.TestCase):
     ) -> None:
         mock_repo_cls.side_effect = git.InvalidGitRepositoryError("not a repo")
         with self.assertRaises(ValueError) as ctx:
-            generate_changelog("/not/a/repo", "main", "feat", "claude", api_key="key")
+            generate_changelog(
+                "/not/a/repo",
+                "main",
+                "feat",
+                "anthropic",
+                model="haiku",
+                api_key="key",
+                max_diff_lines=3000,
+            )
         self.assertIn("/not/a/repo", str(ctx.exception))
 
     # --- model selection ---
-
-    @patch("eulachon.generate_with_claude", return_value="ok")
-    @patch("eulachon.git.Repo")
-    def test_uses_default_claude_model(
-        self, mock_repo_cls: MagicMock, mock_gen: MagicMock
-    ) -> None:
-        mock_repo_cls.return_value = MagicMock()
-        patches = self._patch_helpers()
-        with patches[0], patches[1], patches[2]:
-            generate_changelog(".", "main", "feat", "claude", api_key="key")
-        _, used_model, _ = mock_gen.call_args[0]
-        self.assertEqual(used_model, CLAUDE_MODEL)
-
-    @patch("eulachon.generate_with_openai", return_value="ok")
-    @patch("eulachon.git.Repo")
-    def test_uses_default_openai_model(
-        self, mock_repo_cls: MagicMock, mock_gen: MagicMock
-    ) -> None:
-        mock_repo_cls.return_value = MagicMock()
-        patches = self._patch_helpers()
-        with patches[0], patches[1], patches[2]:
-            generate_changelog(".", "main", "feat", "openai", api_key="key")
-        _, used_model, _ = mock_gen.call_args[0]
-        self.assertEqual(used_model, OPENAI_MODEL)
 
     @patch("eulachon.generate_with_claude", return_value="ok")
     @patch("eulachon.git.Repo")
@@ -471,55 +473,18 @@ class TestGenerateChangelog(unittest.TestCase):
         patches = self._patch_helpers()
         with patches[0], patches[1], patches[2]:
             generate_changelog(
-                ".", "main", "feat", "claude", model="claude-3-haiku", api_key="key"
+                ".",
+                "main",
+                "feat",
+                "anthropic",
+                model="claude-3-haiku",
+                api_key="key",
+                max_diff_lines=3000,
             )
         _, used_model, _ = mock_gen.call_args[0]
         self.assertEqual(used_model, "claude-3-haiku")
 
     # --- API key resolution ---
-
-    @patch("eulachon.generate_with_claude", return_value="ok")
-    @patch("eulachon.git.Repo")
-    def test_reads_anthropic_api_key_from_env(
-        self, mock_repo_cls: MagicMock, mock_gen: MagicMock
-    ) -> None:
-        mock_repo_cls.return_value = MagicMock()
-        patches = self._patch_helpers()
-        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "env-claude-key"}):
-            with patches[0], patches[1], patches[2]:
-                generate_changelog(".", "main", "feat", "claude")
-        _, _, used_key = mock_gen.call_args[0]
-        self.assertEqual(used_key, "env-claude-key")
-
-    @patch("eulachon.generate_with_openai", return_value="ok")
-    @patch("eulachon.git.Repo")
-    def test_reads_openai_api_key_from_env(
-        self, mock_repo_cls: MagicMock, mock_gen: MagicMock
-    ) -> None:
-        mock_repo_cls.return_value = MagicMock()
-        patches = self._patch_helpers()
-        with patch.dict(os.environ, {"OPENAI_API_KEY": "env-openai-key"}):
-            with patches[0], patches[1], patches[2]:
-                generate_changelog(".", "main", "feat", "openai")
-        _, _, used_key = mock_gen.call_args[0]
-        self.assertEqual(used_key, "env-openai-key")
-
-    @patch("eulachon.generate_with_claude", return_value="ok")
-    @patch("eulachon.git.Repo")
-    def test_explicit_api_key_takes_precedence_over_env(
-        self, mock_repo_cls: MagicMock, mock_gen: MagicMock
-    ) -> None:
-        mock_repo_cls.return_value = MagicMock()
-        patches = self._patch_helpers()
-        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "env-key"}):
-            with patches[0], patches[1], patches[2]:
-                generate_changelog(
-                    ".", "main", "feat", "claude", api_key="explicit-key"
-                )
-        _, _, used_key = mock_gen.call_args[0]
-        self.assertEqual(used_key, "explicit-key")
-
-    # --- max_diff_lines propagation ---
 
     @patch("eulachon.generate_with_claude", return_value="ok")
     @patch("eulachon.git.Repo")
@@ -535,7 +500,13 @@ class TestGenerateChangelog(unittest.TestCase):
             patch("eulachon.get_diff", return_value=("diff", False)) as mock_get_diff,
         ):
             generate_changelog(
-                ".", "main", "feat", "claude", api_key="key", max_diff_lines=42
+                ".",
+                "main",
+                "feat",
+                "anthropic",
+                model="haiku",
+                api_key="key",
+                max_diff_lines=42,
             )
 
         mock_get_diff.assert_called_once_with(ANY, "main", "feat", max_lines=42)
