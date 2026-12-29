@@ -590,8 +590,8 @@ def resolve_provider(config: dict, provider: str | None) -> tuple[str, str]:
     env_hint = " or ".join(name for name in env_names if name.isidentifier())
     raise ValueError(
         f"No API key found for {' or '.join(candidates)}. "
-        + (f"Set the environment variable {env_hint}, or " if env_hint else "")
-        + f"add a key to {get_config_path()}, or pass "
+        + (f"Set the environment variable {env_hint}, or add" if env_hint else "Add")
+        + f" a key to {get_config_path()}, or pass "
         + ("--api-key." if provider else "--provider and --api-key.")
     )
 

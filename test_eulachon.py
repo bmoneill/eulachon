@@ -996,7 +996,10 @@ class TestMainProviderSelection(MainTestCase):
         )
         os.environ["ANTHROPIC_API_KEY"] = "ant-key"
         os.environ["OPENAI_API_KEY"] = "oai-key"
-        self.assertIn("No API key found", self.assert_fails())
+        self.assertIn(
+            f"No API key found for anthropic or openai. Add a key to {self.config_file}",
+            self.assert_fails(),
+        )
 
     # --- explicit selection ---
 
