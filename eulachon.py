@@ -21,6 +21,10 @@ import toml
 CLAUDE_MODEL = "claude-sonnet-4-6"
 OPENAI_MODEL = "gpt-5-mini"
 MAX_DIFF_LINES = 3000
+# Upper bound for one reply, including a reasoning model's hidden reasoning tokens.
+# The Anthropic SDK refuses non-streaming requests above about 21,000 tokens, and
+# gpt-4o accepts at most 16,384.
+MAX_OUTPUT_TOKENS = 16000
 
 ANTHROPIC_S = "anthropic"
 OPENAI_S = "openai"
@@ -152,6 +156,58 @@ Include only sections that have relevant content:
     return prompt
 
 
+def describe_api_error(exc: Exception, api_key: str) -> str:
+    """Describe an SDK exception in one short message that never contains the API key.
+
+    Args:
+        exc: The exception raised by the 'anthropic' or 'openai' package.
+        api_key: The API key used for the request, removed from the description.
+
+    Returns:
+        The HTTP status and the API's own message, or the exception text if the
+        request never got a response.
+    """
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        description = str(exc)
+    else:
+        description = f"HTTP {status}"
+        body = getattr(exc, "body", None)
+        if isinstance(body, dict):
+            # Anthropic nests the details under "error"; the OpenAI SDK unwraps them.
+            error = body.get("error", body)
+            if isinstance(error, dict) and error.get("message"):
+                description += f": {error['message']}"
+    return description.replace(api_key, "[API key]") if api_key else description
+
+
+def check_reply(text: str, truncated: bool) -> str:
+    """Reject an empty model reply and warn on stderr about a truncated one.
+
+    Args:
+        text: The text of the model's reply.
+        truncated: Whether the model stopped because it ran out of tokens.
+
+    Returns:
+        The reply text, unchanged.
+
+    Raises:
+        RuntimeError: If the reply contains no text.
+    """
+    if not text.strip():
+        if truncated:
+            raise RuntimeError(
+                "The model ran out of tokens before writing any of the changelog."
+            )
+        raise RuntimeError("The model returned an empty reply.")
+    if truncated:
+        print(
+            "Warning: The model ran out of tokens, so the changelog is incomplete.",
+            file=sys.stderr,
+        )
+    return text
+
+
 def generate_with_claude(prompt: str, model: str, api_key: str) -> str:
     """Generate changelog text using the Anthropic Claude API.
 
@@ -165,22 +221,34 @@ def generate_with_claude(prompt: str, model: str, api_key: str) -> str:
 
     Raises:
         ImportError: If the 'anthropic' package is not installed.
+        RuntimeError: If the request fails, or the model declines or returns no text.
     """
     try:
         import anthropic
-    except ImportError:
+    except ImportError as exc:
         raise ImportError(
             "The 'anthropic' package is required to use Claude. "
             "Install it with: pip install anthropic"
-        )
+        ) from exc
 
-    client = anthropic.Anthropic(api_key=api_key)
-    message = client.messages.create(
-        model=model,
-        max_tokens=2048,
-        messages=[{"role": "user", "content": prompt}],
-    )
-    return message.content[0].text
+    try:
+        client = anthropic.Anthropic(api_key=api_key)
+        message = client.messages.create(
+            model=model,
+            max_tokens=MAX_OUTPUT_TOKENS,
+            messages=[{"role": "user", "content": prompt}],
+        )
+    except anthropic.AnthropicError as exc:
+        raise RuntimeError(
+            f"Claude API request failed: {describe_api_error(exc, api_key)}"
+        ) from exc
+
+    if message.stop_reason == "refusal":
+        raise RuntimeError("Claude declined to generate the changelog.")
+    # Thinking blocks can come before the text, so do not rely on the first block.
+    text = "".join(block.text for block in message.content if block.type == "text")
+    truncated = message.stop_reason in ("max_tokens", "model_context_window_exceeded")
+    return check_reply(text, truncated)
 
 
 def generate_with_openai(prompt: str, model: str, api_key: str) -> str:
@@ -196,23 +264,32 @@ def generate_with_openai(prompt: str, model: str, api_key: str) -> str:
 
     Raises:
         ImportError: If the 'openai' package is not installed.
+        RuntimeError: If the request fails, or the model declines or returns no text.
     """
     try:
         import openai
-    except ImportError:
+    except ImportError as exc:
         raise ImportError(
             "The 'openai' package is required to use OpenAI. "
             "Install it with: pip install openai"
-        )
+        ) from exc
 
-    client = openai.OpenAI(api_key=api_key)
-    response = client.chat.completions.create(
-        model=model,
-        messages=[{"role": "user", "content": prompt}],
-        max_tokens=2048,
-    )
-    content = response.choices[0].message.content
-    return content or ""
+    try:
+        client = openai.OpenAI(api_key=api_key)
+        response = client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            max_completion_tokens=MAX_OUTPUT_TOKENS,
+        )
+    except openai.OpenAIError as exc:
+        raise RuntimeError(
+            f"OpenAI API request failed: {describe_api_error(exc, api_key)}"
+        ) from exc
+
+    choice = response.choices[0]
+    if choice.finish_reason == "content_filter" or choice.message.refusal:
+        raise RuntimeError("OpenAI declined to generate the changelog.")
+    return check_reply(choice.message.content or "", choice.finish_reason == "length")
 
 
 def generate_changelog(
