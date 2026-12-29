@@ -106,6 +106,42 @@ def _make_openai_mock(
 
 
 # ---------------------------------------------------------------------------
+# sample configuration
+# ---------------------------------------------------------------------------
+
+
+class TestSampleConfig(unittest.TestCase):
+    """Tests for the sample configs in config.example.toml and README.md."""
+
+    def _read(self, name: str) -> str:
+        """Return the contents of a file in the repository root."""
+        root = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(root, name), "r", encoding="utf-8") as f:
+            return f.read()
+
+    def test_example_file_matches_defaults(self) -> None:
+        import toml
+
+        config = toml.loads(self._read("config.example.toml"))
+        self.assertEqual(
+            config,
+            {
+                "max_diff_lines": MAX_DIFF_LINES,
+                "anthropic_model": CLAUDE_MODEL,
+                "anthropic_api_key": "",
+                "anthropic_api_key_env": "ANTHROPIC_API_KEY",
+                "openai_model": OPENAI_MODEL,
+                "openai_api_key": "",
+                "openai_api_key_env": "OPENAI_API_KEY",
+            },
+        )
+
+    def test_readme_sample_matches_example_file(self) -> None:
+        sample = self._read("README.md").split("```toml\n")[1].split("```")[0]
+        self.assertEqual(sample, self._read("config.example.toml"))
+
+
+# ---------------------------------------------------------------------------
 # get_commits_between
 # ---------------------------------------------------------------------------
 
