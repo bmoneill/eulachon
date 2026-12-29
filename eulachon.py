@@ -31,6 +31,37 @@ OPENAI_S = "openai"
 PROVIDERS = (ANTHROPIC_S, OPENAI_S)
 
 
+def check_refs(repo: git.Repo, base: str, head: str) -> None:
+    """Check that base and head can be compared.
+
+    Args:
+        repo: An open GitPython Repo object.
+        base: The base branch or ref.
+        head: The head branch or ref.
+
+    Raises:
+        ValueError: If either ref is not a commit, or if they share no common ancestor.
+    """
+    for ref in (base, head):
+        message = f"'{ref}' is not a known branch, tag, or commit."
+        # Git would read a leading dash as an option rather than a ref.
+        if ref.startswith("-"):
+            raise ValueError(message)
+        try:
+            repo.git.rev_parse("--verify", "--quiet", f"{ref}^{{commit}}")
+        except git.GitCommandError as exc:
+            # Any other status is a problem with the repository, not the ref.
+            if exc.status != 1:
+                raise
+            raise ValueError(message) from exc
+
+    if not repo.merge_base(base, head):
+        raise ValueError(
+            f"'{base}' and '{head}' have no common ancestor. Their histories are "
+            "unrelated, or the repository is a shallow clone."
+        )
+
+
 def get_commits_between(repo: git.Repo, base: str, head: str) -> list[git.Commit]:
     """Return commits reachable from head but not from base.
 
@@ -46,7 +77,7 @@ def get_commits_between(repo: git.Repo, base: str, head: str) -> list[git.Commit
 
 
 def get_diff_stat(repo: git.Repo, base: str, head: str) -> str:
-    """Return a --stat summary of files changed between base and head.
+    """Return a --stat summary of files changed on head since it diverged from base.
 
     Args:
         repo: An open GitPython Repo object.
@@ -56,7 +87,7 @@ def get_diff_stat(repo: git.Repo, base: str, head: str) -> str:
     Returns:
         A multi-line string with file-change statistics.
     """
-    return repo.git.diff(base, head, stat=True)
+    return repo.git.diff(f"{base}...{head}", stat=True)
 
 
 def get_diff(
@@ -65,7 +96,10 @@ def get_diff(
     head: str,
     max_lines: int = MAX_DIFF_LINES,
 ) -> tuple[str, bool]:
-    """Return the unified diff between base and head, truncated to max_lines.
+    """Return the unified diff of head since it diverged from base.
+
+    Changes made only on base after the two diverged are not included. The diff is
+    truncated to max_lines.
 
     Args:
         repo: An open GitPython Repo object.
@@ -76,11 +110,42 @@ def get_diff(
     Returns:
         A tuple of (diff_text, was_truncated).
     """
-    full_diff: str = repo.git.diff(base, head)
-    lines = full_diff.splitlines()
+    full_diff: str = repo.git.diff(f"{base}...{head}")
+    lines = full_diff.split("\n")
     if len(lines) > max_lines:
         return "\n".join(lines[:max_lines]), True
     return full_diff, False
+
+
+def get_subject(commit: git.Commit) -> str:
+    """Return the first line of a commit message.
+
+    Args:
+        commit: The commit to describe.
+
+    Returns:
+        The subject line, or '(no message)' if the commit message is empty.
+    """
+    message = commit.message
+    # GitPython leaves the message as bytes when it cannot decode it.
+    if isinstance(message, bytes):
+        message = message.decode("utf-8", "replace")
+    lines = message.strip().splitlines()
+    return lines[0] if lines else "(no message)"
+
+
+def replace_surrogates(text: str) -> str:
+    """Replace lone surrogates, which cannot be encoded as UTF-8, with U+FFFD.
+
+    GitPython decodes bytes that are not valid UTF-8 to surrogates.
+
+    Args:
+        text: Text that may contain surrogates.
+
+    Returns:
+        The text with every surrogate replaced.
+    """
+    return "".join("\ufffd" if "\ud800" <= c <= "\udfff" else c for c in text)
 
 
 def build_prompt(
@@ -107,8 +172,7 @@ def build_prompt(
     commit_lines: list[str] = []
     for c in commits:
         short_hash = c.hexsha[:8]
-        subject = c.message.strip().splitlines()[0]
-        commit_lines.append(f"  {short_hash}  {subject}")
+        commit_lines.append(f"  {short_hash}  {get_subject(c)}")
 
     commit_section = "\n".join(commit_lines) if commit_lines else "  (no commits found)"
 
@@ -118,14 +182,20 @@ def build_prompt(
         else ""
     )
 
-    stat_section = stat.strip() if stat.strip() else "(no file changes)"
+    stat_section = textwrap.dedent(stat).strip() or "(no file changes)"
 
-    prompt = textwrap.dedent(f"""\
+    # Use a fence that is longer than any run of backticks in the diff.
+    fence = "```"
+    while fence in diff:
+        fence += "`"
+
+    # Dedent before formatting, as the inserted text has its own indentation.
+    prompt = textwrap.dedent("""\
         You are a technical writer generating a changelog for a software project.
 
         Analyze the git changes introduced in '{head}' compared to '{base}'.
 
-        ## Commits ({len(commits)} total)
+        ## Commits ({commit_count} total)
 
         {commit_section}
 
@@ -135,9 +205,9 @@ def build_prompt(
 
         ## Code Diff
         {truncation_note}
-        ```diff
+        {fence}diff
         {diff}
-        ```
+        {fence}
 
         Generate a clear, user-focused changelog in Markdown format. \
 Include only sections that have relevant content:
@@ -153,8 +223,17 @@ Include only sections that have relevant content:
         - Write from the perspective of someone consuming or using this software.
         - Be specific but concise; avoid raw commit hashes or internal implementation jargon.
         - Omit any section that has no relevant changes.
-    """)
-    return prompt
+    """).format(
+        head=head,
+        base=base,
+        commit_count=len(commits),
+        commit_section=commit_section,
+        stat_section=stat_section,
+        truncation_note=truncation_note,
+        fence=fence,
+        diff=diff,
+    )
+    return replace_surrogates(prompt)
 
 
 def describe_api_error(exc: Exception, api_key: str) -> str:
@@ -302,14 +381,14 @@ def generate_changelog(
     api_key: str,
     max_diff_lines: int,
 ) -> str:
-    """Generate a changelog for changes between base and head in a git repository.
+    """Generate a changelog for changes made on head since it diverged from base.
 
     Args:
         repo_path: Path to the git repository root (or any subdirectory).
         base: Base branch or ref (e.g. 'main', 'v1.0.0').
         head: Head branch or ref to compare against base (e.g. 'feature/x', 'HEAD').
-        provider: LLM provider to use: 'claude' or 'openai'.
-        model: Model name override. Uses the provider's default model if None.
+        provider: LLM provider to use: 'anthropic' or 'openai'.
+        model: The model identifier to use.
         api_key: API key for the provider.
         max_diff_lines: Maximum number of unified diff lines to include in the prompt.
 
@@ -317,9 +396,8 @@ def generate_changelog(
         The generated changelog as a Markdown-formatted string.
 
     Raises:
-        ValueError: If provider is not 'claude' or 'openai', or if repo_path is not
-            a valid git repository.
-        EnvironmentError: If no API key is provided and the environment variable is unset.
+        ValueError: If provider is not 'anthropic' or 'openai', if repo_path is not
+            a valid git repository, or if base and head cannot be compared.
         ImportError: If the required provider package is not installed.
     """
 
@@ -330,19 +408,24 @@ def generate_changelog(
         )
     try:
         repo = git.Repo(repo_path, search_parent_directories=True)
-    except git.InvalidGitRepositoryError:
-        raise ValueError(f"'{repo_path}' is not a valid git repository.")
+    except git.NoSuchPathError as exc:
+        raise ValueError(f"Repository path '{repo_path}' does not exist.") from exc
+    except git.InvalidGitRepositoryError as exc:
+        raise ValueError(f"'{repo_path}' is not a valid git repository.") from exc
 
-    commits = get_commits_between(repo, base, head)
-    stat = get_diff_stat(repo, base, head)
-    diff, diff_truncated = get_diff(repo, base, head, max_lines=max_diff_lines)
+    try:
+        check_refs(repo, base, head)
+        commits = get_commits_between(repo, base, head)
+        stat = get_diff_stat(repo, base, head)
+        diff, diff_truncated = get_diff(repo, base, head, max_lines=max_diff_lines)
+    except git.GitError as exc:
+        raise ValueError(f"Cannot compare '{base}' and '{head}': {exc}") from exc
 
     prompt = build_prompt(commits, stat, diff, diff_truncated, base, head)
 
     if provider == ANTHROPIC_S:
         return generate_with_claude(prompt, model, api_key)
-    else:
-        return generate_with_openai(prompt, model, api_key)
+    return generate_with_openai(prompt, model, api_key)
 
 
 ### CONFIG STUFF ###
