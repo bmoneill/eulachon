@@ -10,7 +10,8 @@ on:
 
 jobs:
   analyze:
-    runs-on: ubuntu-latest
+    # bandit-action v1.0.1 needs Python 3.9, which newer images do not have
+    runs-on: ubuntu-24.04
     permissions:
       # required for all workflows
       security-events: write
@@ -19,6 +20,6 @@ jobs:
       contents: read
     steps:
       - name: Perform Bandit Analysis
-        uses: PyCQA/bandit-action@v1
+        uses: PyCQA/bandit-action@v1.0.1
         with:
-          arguments: --exclude test_eulachon.py
+          exclude: test_eulachon.py
