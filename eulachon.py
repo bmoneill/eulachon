@@ -10,6 +10,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import os
 import sys
 import textwrap
@@ -456,6 +457,19 @@ def resolve_provider(
 ### COMMAND LINE ###
 
 
+def get_version() -> str:
+    """Return the version of the installed package.
+
+    Returns:
+        The version, or a note if eulachon runs from a checkout without being
+        installed.
+    """
+    try:
+        return importlib.metadata.version("eulachon")
+    except importlib.metadata.PackageNotFoundError:
+        return "unknown (not installed)"
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Create the command line parser.
 
@@ -485,6 +499,12 @@ def build_parser() -> argparse.ArgumentParser:
         """),
     )
 
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {get_version()}",
+        help="show the version and exit",
+    )
     parser.add_argument(
         "--repo",
         default=".",

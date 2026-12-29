@@ -31,6 +31,7 @@ from eulachon import (
     write_default_config,
 )
 
+import importlib.metadata
 import io
 import tempfile
 
@@ -878,13 +879,25 @@ class TestMainOutput(MainTestCase):
                 self.assertEqual(self.run_main(), (1, "", "Error: it broke\n"))
 
 
-class TestMainHelp(MainTestCase):
+class TestMainHelpAndVersion(MainTestCase):
     def test_help_has_no_side_effects(self) -> None:
         status, stdout, stderr = self.run_main("--help", refs=False)
         self.assertEqual((status, stderr), (0, ""))
         self.assertIn("usage: eulachon", stdout)
         self.assertNotIn("--provider claude", stdout)
         self.assertEqual(os.listdir(self.home), [])
+
+    def test_version_of_installed_package(self) -> None:
+        with patch("eulachon.importlib.metadata.version", return_value="1.2.3"):
+            result = self.run_main("--version", refs=False)
+        self.assertEqual(result, (0, "eulachon 1.2.3\n", ""))
+        self.assertEqual(os.listdir(self.home), [])
+
+    def test_version_when_not_installed(self) -> None:
+        error = importlib.metadata.PackageNotFoundError("eulachon")
+        with patch("eulachon.importlib.metadata.version", side_effect=error):
+            result = self.run_main("--version", refs=False)
+        self.assertEqual(result, (0, "eulachon unknown (not installed)\n", ""))
 
 
 if __name__ == "__main__":
