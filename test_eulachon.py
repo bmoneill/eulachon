@@ -513,6 +513,30 @@ class TestWithRealRepository(unittest.TestCase):
             with patch.dict(os.environ, {"GIT_EXTERNAL_DIFF": "echo"}):
                 self.assertEqual(read(), expected)
 
+    def test_raises_value_error_when_there_are_no_changes(self) -> None:
+        for base, head in (("main", "main"), ("feature", "feature~1")):
+            with self.subTest(base=base, head=head):
+                with patch("eulachon.generate_with_claude") as mock_gen:
+                    with self.assertRaises(ValueError) as ctx:
+                        generate_changelog(
+                            str(self.repo.working_dir),
+                            base,
+                            head,
+                            "anthropic",
+                            model="haiku",
+                            api_key="key",
+                            max_diff_lines=3000,
+                        )
+                mock_gen.assert_not_called()
+                self.assertIn("No changes found", str(ctx.exception))
+
+    def test_accepts_commits_without_file_changes(self) -> None:
+        self.repo.git.checkout("-b", "empty", "main")
+        self.repo.index.commit("Trigger release")
+        prompt = self._generate("main", "empty")
+        self.assertIn("Trigger release", prompt)
+        self.assertIn("(no file changes)", prompt)
+
     def test_prompt_is_encodable_with_non_utf8_diff_and_empty_message(self) -> None:
         self._commit("latin1.txt", b"caf\xe9\n", "")
         prompt = self._generate("main", "feature")

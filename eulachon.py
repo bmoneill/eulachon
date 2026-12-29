@@ -412,7 +412,8 @@ def generate_changelog(
 
     Raises:
         ValueError: If provider is not 'anthropic' or 'openai', if repo_path is not
-            a valid git repository, or if base and head cannot be compared.
+            a valid git repository, if base and head cannot be compared, or if
+            there are no changes between them.
         ImportError: If the required provider package is not installed.
     """
 
@@ -435,6 +436,11 @@ def generate_changelog(
         diff, diff_truncated = get_diff(repo, base, head, max_lines=max_diff_lines)
     except git.GitError as exc:
         raise ValueError(f"Cannot compare '{base}' and '{head}': {exc}") from exc
+
+    if not commits and not diff:
+        raise ValueError(
+            f"No changes found. '{head}' has no commits that are not in '{base}'."
+        )
 
     prompt = build_prompt(commits, stat, diff, diff_truncated, base, head)
 
