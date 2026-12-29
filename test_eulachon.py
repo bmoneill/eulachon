@@ -51,28 +51,55 @@ def _make_mock_commit(
     return commit
 
 
-def _make_anthropic_mock(response_text: str = "changelog") -> MagicMock:
+class _MockAPIError(Exception):
+    """Stand-in for the base exceptions of the anthropic and openai packages."""
+
+    def __init__(
+        self,
+        message: str,
+        status_code: int | None = None,
+        body: object | None = None,
+    ) -> None:
+        super().__init__(message)
+        if status_code is not None:
+            self.status_code = status_code
+            self.body = body
+
+
+def _make_anthropic_mock(
+    response_text: str = "changelog", stop_reason: str = "end_turn"
+) -> MagicMock:
     """Return a mock `anthropic` module whose client produces response_text."""
     mock_content = MagicMock()
+    mock_content.type = "text"
     mock_content.text = response_text
     mock_message = MagicMock()
     mock_message.content = [mock_content]
+    mock_message.stop_reason = stop_reason
     mock_client = MagicMock()
     mock_client.messages.create.return_value = mock_message
     mock_module = MagicMock()
+    mock_module.AnthropicError = _MockAPIError
     mock_module.Anthropic.return_value = mock_client
     return mock_module
 
 
-def _make_openai_mock(response_text: str = "changelog") -> MagicMock:
+def _make_openai_mock(
+    response_text: str | None = "changelog",
+    finish_reason: str = "stop",
+    refusal: str | None = None,
+) -> MagicMock:
     """Return a mock `openai` module whose client produces response_text."""
     mock_choice = MagicMock()
+    mock_choice.finish_reason = finish_reason
     mock_choice.message.content = response_text
+    mock_choice.message.refusal = refusal
     mock_response = MagicMock()
     mock_response.choices = [mock_choice]
     mock_client = MagicMock()
     mock_client.chat.completions.create.return_value = mock_response
     mock_module = MagicMock()
+    mock_module.OpenAIError = _MockAPIError
     mock_module.OpenAI.return_value = mock_client
     return mock_module
 
@@ -301,6 +328,79 @@ class TestGenerateWithClaude(unittest.TestCase):
             with self.assertRaises(ImportError) as ctx:
                 generate_with_claude("prompt", "model", "key")
         self.assertIn("anthropic", str(ctx.exception))
+        self.assertIsInstance(ctx.exception.__cause__, ImportError)
+
+    def test_passes_output_token_limit(self) -> None:
+        mock_anthropic = _make_anthropic_mock()
+        mock_client = mock_anthropic.Anthropic.return_value
+        with patch.dict(sys.modules, {"anthropic": mock_anthropic}):
+            with patch("eulachon.MAX_OUTPUT_TOKENS", 1234):
+                generate_with_claude("prompt", CLAUDE_MODEL, "key")
+        call_kwargs = mock_client.messages.create.call_args[1]
+        self.assertEqual(call_kwargs["max_tokens"], 1234)
+
+    def test_joins_text_blocks_and_skips_other_blocks(self) -> None:
+        mock_anthropic = _make_anthropic_mock()
+        message = mock_anthropic.Anthropic.return_value.messages.create.return_value
+        message.content = [
+            MagicMock(spec=["type", "thinking"], type="thinking"),
+            MagicMock(type="text", text="## Bug Fixes\n"),
+            MagicMock(type="text", text="- One fix"),
+        ]
+        with patch.dict(sys.modules, {"anthropic": mock_anthropic}):
+            result = generate_with_claude("prompt", CLAUDE_MODEL, "key")
+        self.assertEqual(result, "## Bug Fixes\n- One fix")
+
+    def test_complete_reply_prints_no_warning(self) -> None:
+        with patch.dict(sys.modules, {"anthropic": _make_anthropic_mock()}):
+            with patch("builtins.print") as mock_print:
+                generate_with_claude("prompt", CLAUDE_MODEL, "key")
+        mock_print.assert_not_called()
+
+    def test_warns_when_reply_is_truncated(self) -> None:
+        for stop_reason in ("max_tokens", "model_context_window_exceeded"):
+            mock_anthropic = _make_anthropic_mock("partial", stop_reason)
+            with self.subTest(stop_reason=stop_reason):
+                with patch.dict(sys.modules, {"anthropic": mock_anthropic}):
+                    with patch("builtins.print") as mock_print:
+                        result = generate_with_claude("prompt", CLAUDE_MODEL, "key")
+                self.assertEqual(result, "partial")
+                self.assertIn("incomplete", mock_print.call_args[0][0])
+                self.assertIs(mock_print.call_args[1]["file"], sys.stderr)
+
+    def test_raises_runtime_error_when_reply_is_empty(self) -> None:
+        mock_anthropic = _make_anthropic_mock()
+        message = mock_anthropic.Anthropic.return_value.messages.create.return_value
+        message.content = []
+        with patch.dict(sys.modules, {"anthropic": mock_anthropic}):
+            with self.assertRaises(RuntimeError) as ctx:
+                generate_with_claude("prompt", CLAUDE_MODEL, "key")
+        self.assertIn("empty", str(ctx.exception))
+
+    def test_raises_runtime_error_when_model_refuses(self) -> None:
+        mock_anthropic = _make_anthropic_mock("partial", "refusal")
+        with patch.dict(sys.modules, {"anthropic": mock_anthropic}):
+            with self.assertRaises(RuntimeError) as ctx:
+                generate_with_claude("prompt", CLAUDE_MODEL, "key")
+        self.assertIn("declined", str(ctx.exception))
+
+    def test_wraps_api_error_without_leaking_key(self) -> None:
+        error = _MockAPIError(
+            "raw text",
+            401,
+            {"type": "error", "error": {"message": "invalid key my-secret"}},
+        )
+        mock_anthropic = _make_anthropic_mock()
+        mock_client = mock_anthropic.Anthropic.return_value
+        mock_client.messages.create.side_effect = error
+        with patch.dict(sys.modules, {"anthropic": mock_anthropic}):
+            with self.assertRaises(RuntimeError) as ctx:
+                generate_with_claude("prompt", CLAUDE_MODEL, "my-secret")
+        self.assertEqual(
+            str(ctx.exception),
+            "Claude API request failed: HTTP 401: invalid key [API key]",
+        )
+        self.assertIs(ctx.exception.__cause__, error)
 
 
 # ---------------------------------------------------------------------------
@@ -344,14 +444,75 @@ class TestGenerateWithOpenAI(unittest.TestCase):
                 generate_with_openai("prompt", "model", "key")
         self.assertIn("openai", str(ctx.exception))
 
-    def test_returns_empty_string_when_content_is_none(self) -> None:
+    def test_passes_output_token_limit(self) -> None:
         mock_openai = _make_openai_mock()
-        mock_openai.OpenAI.return_value.chat.completions.create.return_value.choices[
-            0
-        ].message.content = None
+        mock_client = mock_openai.OpenAI.return_value
         with patch.dict(sys.modules, {"openai": mock_openai}):
-            result = generate_with_openai("prompt", "model", "key")
-        self.assertEqual(result, "")
+            with patch("eulachon.MAX_OUTPUT_TOKENS", 1234):
+                generate_with_openai("prompt", OPENAI_MODEL, "key")
+        call_kwargs = mock_client.chat.completions.create.call_args[1]
+        self.assertEqual(call_kwargs["max_completion_tokens"], 1234)
+        self.assertNotIn("max_tokens", call_kwargs)
+
+    def test_complete_reply_prints_no_warning(self) -> None:
+        with patch.dict(sys.modules, {"openai": _make_openai_mock()}):
+            with patch("builtins.print") as mock_print:
+                generate_with_openai("prompt", OPENAI_MODEL, "key")
+        mock_print.assert_not_called()
+
+    def test_warns_when_reply_is_truncated(self) -> None:
+        mock_openai = _make_openai_mock("partial", "length")
+        with patch.dict(sys.modules, {"openai": mock_openai}):
+            with patch("builtins.print") as mock_print:
+                result = generate_with_openai("prompt", OPENAI_MODEL, "key")
+        self.assertEqual(result, "partial")
+        self.assertIn("incomplete", mock_print.call_args[0][0])
+        self.assertIs(mock_print.call_args[1]["file"], sys.stderr)
+
+    def test_raises_runtime_error_when_reply_is_empty(self) -> None:
+        for content, finish_reason, expected in (
+            (None, "stop", "empty"),
+            ("\n", "stop", "empty"),
+            ("", "length", "ran out of tokens"),
+        ):
+            mock_openai = _make_openai_mock(content, finish_reason)
+            with self.subTest(content=content, finish_reason=finish_reason):
+                with patch.dict(sys.modules, {"openai": mock_openai}):
+                    with self.assertRaises(RuntimeError) as ctx:
+                        generate_with_openai("prompt", OPENAI_MODEL, "key")
+                self.assertIn(expected, str(ctx.exception))
+
+    def test_raises_runtime_error_when_model_refuses(self) -> None:
+        for mock_openai in (
+            _make_openai_mock("partial", "content_filter"),
+            _make_openai_mock(None, refusal="I can't help with that."),
+        ):
+            with self.subTest():
+                with patch.dict(sys.modules, {"openai": mock_openai}):
+                    with self.assertRaises(RuntimeError) as ctx:
+                        generate_with_openai("prompt", OPENAI_MODEL, "key")
+                self.assertIn("declined", str(ctx.exception))
+
+    def test_wraps_api_errors_without_leaking_key(self) -> None:
+        for error, expected in (
+            (_MockAPIError("Connection error."), "Connection error."),
+            (
+                _MockAPIError("raw", 401, {"message": "bad key my-secret"}),
+                "HTTP 401: bad key [API key]",
+            ),
+            (_MockAPIError("raw", 502, "<html>Bad Gateway</html>"), "HTTP 502"),
+        ):
+            mock_openai = _make_openai_mock()
+            mock_client = mock_openai.OpenAI.return_value
+            mock_client.chat.completions.create.side_effect = error
+            with self.subTest(expected=expected):
+                with patch.dict(sys.modules, {"openai": mock_openai}):
+                    with self.assertRaises(RuntimeError) as ctx:
+                        generate_with_openai("prompt", OPENAI_MODEL, "my-secret")
+                self.assertEqual(
+                    str(ctx.exception), f"OpenAI API request failed: {expected}"
+                )
+                self.assertIs(ctx.exception.__cause__, error)
 
 
 # ---------------------------------------------------------------------------
