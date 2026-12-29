@@ -11,11 +11,11 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v7
       - name: Set up Python 3.14
-        uses: actions/setup-python@v1
+        uses: actions/setup-python@v7
         with:
-          python-version: 3.14
+          python-version: "3.14"
       - name: Test installing the package on its own
         run: |
           python -m venv "$RUNNER_TEMP/venv"
