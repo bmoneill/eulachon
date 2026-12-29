@@ -97,7 +97,7 @@ anthropic_api_key = ""
 ### OpenAI configuration ###
 
 # Default model
-openai_model = "gpt-5-mini"
+openai_model = "gpt-6-luna"
 
 # API key environment variable name
 # overrides openai_api_key if that variable is set
@@ -141,7 +141,7 @@ options:
                         of anthropic, openai that has an API key)
   --model NAME          model to use (default: the provider's model in the
                         config file, or 'claude-sonnet-4-6' for anthropic,
-                        'gpt-5-mini' for openai)
+                        'gpt-6-luna' for openai)
   --api-key KEY         API key for the provider; without --provider it is
                         used for the first provider that is not disabled in
                         the config file
@@ -151,7 +151,7 @@ options:
 
 examples:
   eulachon --base main --head feature/my-feature
-  eulachon --base v1.0.0 --head v1.1.0 --provider openai --model gpt-4o
+  eulachon --base v1.0.0 --head v1.1.0 --provider openai --model gpt-6.1-terra
   eulachon --base main --head HEAD --provider anthropic --output CHANGELOG.md
 
 API key, first match wins:

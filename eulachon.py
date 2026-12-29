@@ -19,7 +19,7 @@ import git
 import toml
 
 CLAUDE_MODEL = "claude-sonnet-4-6"
-OPENAI_MODEL = "gpt-5-mini"
+OPENAI_MODEL = "gpt-6-luna"
 MAX_DIFF_LINES = 3000
 
 ANTHROPIC_S = "anthropic"

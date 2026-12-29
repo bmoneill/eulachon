@@ -17,7 +17,7 @@ anthropic_api_key = ""
 ### OpenAI configuration ###
 
 # Default model
-openai_model = "gpt-5-mini"
+openai_model = "gpt-6-luna"
 
 # API key environment variable name
 # overrides openai_api_key if that variable is set
