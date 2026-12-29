@@ -369,6 +369,38 @@ class TestWithRealRepository(unittest.TestCase):
         self.assertIn("+caf\ufffd", prompt.encode("utf-8").decode("utf-8"))
         self.assertIn("(no message)", prompt)
 
+    def test_accepts_tags_and_hashes(self) -> None:
+        self.repo.create_tag("v1.0.0", ref="main", message="Annotated")
+        prompt = self._generate("v1.0.0", self.repo.head.commit.hexsha)
+        self.assertIn("Add feature", prompt)
+
+    def test_raises_value_error_for_bad_ref(self) -> None:
+        for base, head, bad in (
+            ("nope", "feature", "nope"),
+            ("main", "nope", "nope"),
+            ("", "feature", ""),
+            ("--all", "feature", "--all"),
+        ):
+            with self.subTest(base=base, head=head):
+                with self.assertRaises(ValueError) as ctx:
+                    self._generate(base, head)
+                self.assertIn(f"'{bad}' is not a known", str(ctx.exception))
+
+    def test_raises_value_error_for_other_git_errors(self) -> None:
+        with self.assertRaises(ValueError) as ctx:
+            self._generate("^main", "feature")
+        self.assertIn("Cannot compare '^main' and 'feature'", str(ctx.exception))
+        self.assertIsInstance(ctx.exception.__cause__, git.GitError)
+
+    def test_raises_value_error_for_unrelated_histories(self) -> None:
+        self.repo.git.checkout("--orphan", "unrelated")
+        self._commit("other.txt", b"other\n", "Unrelated")
+        # An orphan branch's first commit must have no parents.
+        self.assertEqual(self.repo.head.commit.parents, ())
+        with self.assertRaises(ValueError) as ctx:
+            self._generate("main", "unrelated")
+        self.assertIn("no common ancestor", str(ctx.exception))
+
 
 # ---------------------------------------------------------------------------
 # generate_with_claude
@@ -579,6 +611,22 @@ class TestGenerateChangelog(unittest.TestCase):
                 max_diff_lines=3000,
             )
         self.assertIn("/not/a/repo", str(ctx.exception))
+
+    def test_raises_value_error_for_missing_repo_path(self) -> None:
+        missing = os.path.join(os.path.dirname(os.path.abspath(__file__)), "missing")
+        with self.assertRaises(ValueError) as ctx:
+            generate_changelog(
+                missing,
+                "main",
+                "feat",
+                "anthropic",
+                model="haiku",
+                api_key="key",
+                max_diff_lines=3000,
+            )
+        self.assertEqual(
+            str(ctx.exception), f"Repository path '{missing}' does not exist."
+        )
 
     # --- model selection ---
 

@@ -26,6 +26,37 @@ ANTHROPIC_S = "anthropic"
 OPENAI_S = "openai"
 
 
+def check_refs(repo: git.Repo, base: str, head: str) -> None:
+    """Check that base and head can be compared.
+
+    Args:
+        repo: An open GitPython Repo object.
+        base: The base branch or ref.
+        head: The head branch or ref.
+
+    Raises:
+        ValueError: If either ref is not a commit, or if they share no common ancestor.
+    """
+    for ref in (base, head):
+        message = f"'{ref}' is not a known branch, tag, or commit."
+        # Git would read a leading dash as an option rather than a ref.
+        if ref.startswith("-"):
+            raise ValueError(message)
+        try:
+            repo.git.rev_parse("--verify", "--quiet", f"{ref}^{{commit}}")
+        except git.GitCommandError as exc:
+            # Any other status is a problem with the repository, not the ref.
+            if exc.status != 1:
+                raise
+            raise ValueError(message) from exc
+
+    if not repo.merge_base(base, head):
+        raise ValueError(
+            f"'{base}' and '{head}' have no common ancestor. Their histories are "
+            "unrelated, or the repository is a shallow clone."
+        )
+
+
 def get_commits_between(repo: git.Repo, base: str, head: str) -> list[git.Commit]:
     """Return commits reachable from head but not from base.
 
@@ -272,14 +303,14 @@ def generate_changelog(
     api_key: str,
     max_diff_lines: int,
 ) -> str:
-    """Generate a changelog for changes between base and head in a git repository.
+    """Generate a changelog for changes made on head since it diverged from base.
 
     Args:
         repo_path: Path to the git repository root (or any subdirectory).
         base: Base branch or ref (e.g. 'main', 'v1.0.0').
         head: Head branch or ref to compare against base (e.g. 'feature/x', 'HEAD').
-        provider: LLM provider to use: 'claude' or 'openai'.
-        model: Model name override. Uses the provider's default model if None.
+        provider: LLM provider to use: 'anthropic' or 'openai'.
+        model: The model identifier to use.
         api_key: API key for the provider.
         max_diff_lines: Maximum number of unified diff lines to include in the prompt.
 
@@ -287,9 +318,8 @@ def generate_changelog(
         The generated changelog as a Markdown-formatted string.
 
     Raises:
-        ValueError: If provider is not 'claude' or 'openai', or if repo_path is not
-            a valid git repository.
-        EnvironmentError: If no API key is provided and the environment variable is unset.
+        ValueError: If provider is not 'anthropic' or 'openai', if repo_path is not
+            a valid git repository, or if base and head cannot be compared.
         ImportError: If the required provider package is not installed.
     """
 
@@ -300,19 +330,24 @@ def generate_changelog(
         )
     try:
         repo = git.Repo(repo_path, search_parent_directories=True)
-    except git.InvalidGitRepositoryError:
-        raise ValueError(f"'{repo_path}' is not a valid git repository.")
+    except git.NoSuchPathError as exc:
+        raise ValueError(f"Repository path '{repo_path}' does not exist.") from exc
+    except git.InvalidGitRepositoryError as exc:
+        raise ValueError(f"'{repo_path}' is not a valid git repository.") from exc
 
-    commits = get_commits_between(repo, base, head)
-    stat = get_diff_stat(repo, base, head)
-    diff, diff_truncated = get_diff(repo, base, head, max_lines=max_diff_lines)
+    try:
+        check_refs(repo, base, head)
+        commits = get_commits_between(repo, base, head)
+        stat = get_diff_stat(repo, base, head)
+        diff, diff_truncated = get_diff(repo, base, head, max_lines=max_diff_lines)
+    except git.GitError as exc:
+        raise ValueError(f"Cannot compare '{base}' and '{head}': {exc}") from exc
 
     prompt = build_prompt(commits, stat, diff, diff_truncated, base, head)
 
     if provider == ANTHROPIC_S:
         return generate_with_claude(prompt, model, api_key)
-    else:
-        return generate_with_openai(prompt, model, api_key)
+    return generate_with_openai(prompt, model, api_key)
 
 
 ### CONFIG STUFF ###
