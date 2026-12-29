@@ -79,7 +79,7 @@ This is also available as [config.example.toml](config.example.toml).
 
 ```toml
 # Maximum line count for a diff to be sent to the LLM. If the diff exceeds this
-# number of lines, it will be truncated.
+# number of lines, or 100 times as many characters, it will be truncated.
 max_diff_lines = 3000
 
 ### Anthropic configuration ###

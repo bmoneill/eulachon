@@ -21,6 +21,9 @@ import toml
 CLAUDE_MODEL = "claude-sonnet-4-6"
 OPENAI_MODEL = "gpt-6-luna"
 MAX_DIFF_LINES = 3000
+# Limits the size of a diff with very long lines, such as minified code, to this
+# number of characters times the maximum number of lines.
+DIFF_CHARS_PER_LINE = 100
 # Keep the user's git settings from changing the format of the diff.
 DIFF_OPTIONS = (
     "--no-color",
@@ -107,7 +110,7 @@ def get_diff(
     """Return the unified diff of head since it diverged from base.
 
     Changes made only on base after the two diverged are not included. The diff is
-    truncated to max_lines.
+    truncated to max_lines, and to DIFF_CHARS_PER_LINE characters per line allowed.
 
     Args:
         repo: An open GitPython Repo object.
@@ -119,10 +122,13 @@ def get_diff(
         A tuple of (diff_text, was_truncated).
     """
     full_diff: str = repo.git.diff(*DIFF_OPTIONS, f"{base}...{head}")
-    lines = full_diff.split("\n")
-    if len(lines) > max_lines:
-        return "\n".join(lines[:max_lines]), True
-    return full_diff, False
+    diff = "\n".join(full_diff.split("\n")[:max_lines])
+    max_chars = max_lines * DIFF_CHARS_PER_LINE
+    if len(diff) > max_chars:
+        # Keep the complete lines that fit, or part of the first line if none does.
+        end = diff.rfind("\n", 0, max_chars + 1)
+        diff = diff[: end if end > 0 else max_chars]
+    return diff, len(diff) < len(full_diff)
 
 
 def get_subject(commit: git.Commit) -> str:
@@ -399,6 +405,7 @@ def generate_changelog(
         model: The model identifier to use.
         api_key: API key for the provider.
         max_diff_lines: Maximum number of unified diff lines to include in the prompt.
+            The diff is also limited to DIFF_CHARS_PER_LINE times as many characters.
 
     Returns:
         The generated changelog as a Markdown-formatted string.

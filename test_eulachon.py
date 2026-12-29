@@ -16,6 +16,7 @@ import git
 
 from eulachon import (
     CLAUDE_MODEL,
+    DIFF_CHARS_PER_LINE,
     DIFF_OPTIONS,
     MAX_DIFF_LINES,
     OPENAI_MODEL,
@@ -267,6 +268,40 @@ class TestGetDiff(unittest.TestCase):
         result, truncated = get_diff(mock_repo, "main", "feature", max_lines=2)
 
         self.assertEqual(result, "a\r\nb\x0cc\u2028d")
+        self.assertTrue(truncated)
+
+    def test_ordinary_lines_are_not_cut_by_character_limit(self) -> None:
+        mock_repo = MagicMock()
+        diff_text = "\n".join(["+" + "x" * 79] * MAX_DIFF_LINES)
+        mock_repo.git.diff.return_value = diff_text
+
+        result, truncated = get_diff(mock_repo, "main", "feature")
+
+        self.assertEqual(result, diff_text)
+        self.assertFalse(truncated)
+
+    def test_character_limit_cuts_at_line_boundary(self) -> None:
+        mock_repo = MagicMock()
+        limit = 10 * DIFF_CHARS_PER_LINE
+        first = "header\n+short"
+        for diff_text, expected in (
+            (f"{first}\n+{'x' * 3_000_000}", first),
+            # Lines that fill the limit exactly are kept.
+            (f"{'x' * limit}\nmore", "x" * limit),
+            (f"{'x' * (limit - 2)}\ny\nmore", f"{'x' * (limit - 2)}\ny"),
+        ):
+            with self.subTest(expected=expected[-10:]):
+                mock_repo.git.diff.return_value = diff_text
+                result = get_diff(mock_repo, "main", "feature", max_lines=10)
+                self.assertEqual(result, (expected, True))
+
+    def test_character_limit_cuts_inside_first_line(self) -> None:
+        mock_repo = MagicMock()
+        mock_repo.git.diff.return_value = "x" * 3_000_000
+
+        result, truncated = get_diff(mock_repo, "main", "feature", max_lines=10)
+
+        self.assertEqual(result, "x" * 10 * DIFF_CHARS_PER_LINE)
         self.assertTrue(truncated)
 
 
