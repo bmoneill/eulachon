@@ -21,4 +21,4 @@ jobs:
       - name: Perform Bandit Analysis
         uses: PyCQA/bandit-action@v1
         with:
-          arguments: --exclude test_eulachon.py
+          exclude: test_eulachon.py
