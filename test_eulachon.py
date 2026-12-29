@@ -493,7 +493,7 @@ class TestGenerateChangelog(unittest.TestCase):
         _, used_model, _ = mock_gen.call_args[0]
         self.assertEqual(used_model, "claude-3-haiku")
 
-    # --- API key resolution ---
+    # --- diff size limit ---
 
     @patch("eulachon.generate_with_claude", return_value="ok")
     @patch("eulachon.git.Repo")
