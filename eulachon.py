@@ -703,6 +703,26 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def print_changelog(changelog: str) -> None:
+    """Print the changelog to stdout.
+
+    Characters that stdout's encoding lacks are replaced by '?', with a warning,
+    so that the changelog is not lost.
+
+    Args:
+        changelog: The generated changelog.
+    """
+    try:
+        print(changelog)
+    except UnicodeEncodeError:
+        encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+        print(changelog.encode(encoding, errors="replace").decode(encoding))
+        print(
+            f"Warning: Replaced characters that cannot be printed as {encoding}",
+            file=sys.stderr,
+        )
+
+
 def write_changelog(changelog: str, output: str | None) -> None:
     """Write the changelog to a file, or to stdout if no file is given.
 
@@ -714,15 +734,16 @@ def write_changelog(changelog: str, output: str | None) -> None:
         output: Path of the file to write, if any.
     """
     if not output:
-        print(changelog)
+        print_changelog(changelog)
         return
 
     try:
-        with open(output, "w", encoding="utf-8") as f:
+        # Only lone surrogates cannot be encoded as UTF-8
+        with open(output, "w", encoding="utf-8", errors="replace") as f:
             f.write(changelog)
     except OSError as exc:
         print(f"Error: Could not write the changelog: {exc}", file=sys.stderr)
-        print(changelog)
+        print_changelog(changelog)
         sys.exit(1)
     print(f"Changelog written to {output}", file=sys.stderr)
 
