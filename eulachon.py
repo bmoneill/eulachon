@@ -14,7 +14,6 @@ import importlib.metadata
 import os
 import sys
 import textwrap
-from typing import Optional
 
 import git
 import toml
