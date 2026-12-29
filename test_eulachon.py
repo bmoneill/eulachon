@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import unittest
 from unittest.mock import ANY, MagicMock, patch
 
@@ -117,7 +118,7 @@ class TestGetDiffStat(unittest.TestCase):
 
         result = get_diff_stat(mock_repo, "main", "feature")
 
-        mock_repo.git.diff.assert_called_once_with("main", "feature", stat=True)
+        mock_repo.git.diff.assert_called_once_with("main...feature", stat=True)
         self.assertEqual(result, expected)
 
     def test_passes_refs_through(self) -> None:
@@ -126,7 +127,7 @@ class TestGetDiffStat(unittest.TestCase):
 
         get_diff_stat(mock_repo, "v1.0.0", "HEAD")
 
-        mock_repo.git.diff.assert_called_once_with("v1.0.0", "HEAD", stat=True)
+        mock_repo.git.diff.assert_called_once_with("v1.0.0...HEAD", stat=True)
 
 
 # ---------------------------------------------------------------------------
@@ -171,7 +172,7 @@ class TestGetDiff(unittest.TestCase):
 
         get_diff(mock_repo, "v1.0", "v2.0")
 
-        mock_repo.git.diff.assert_called_once_with("v1.0", "v2.0")
+        mock_repo.git.diff.assert_called_once_with("v1.0...v2.0")
 
     def test_handles_empty_diff(self) -> None:
         mock_repo = MagicMock()
@@ -181,6 +182,15 @@ class TestGetDiff(unittest.TestCase):
 
         self.assertEqual(result, "")
         self.assertFalse(truncated)
+
+    def test_splits_lines_on_newlines_only(self) -> None:
+        mock_repo = MagicMock()
+        mock_repo.git.diff.return_value = "a\r\nb\x0cc\u2028d\ne"
+
+        result, truncated = get_diff(mock_repo, "main", "feature", max_lines=2)
+
+        self.assertEqual(result, "a\r\nb\x0cc\u2028d")
+        self.assertTrue(truncated)
 
 
 # ---------------------------------------------------------------------------
@@ -250,6 +260,47 @@ class TestBuildPrompt(unittest.TestCase):
         self.assertIn("First commit", prompt)
         self.assertIn("bbbb0000", prompt)
         self.assertIn("Second commit", prompt)
+
+
+# ---------------------------------------------------------------------------
+# git helpers on a real repository
+# ---------------------------------------------------------------------------
+
+
+class TestWithRealRepository(unittest.TestCase):
+    """Tests that run git on a temporary repository. Only the LLM call is mocked."""
+
+    def setUp(self) -> None:
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.repo = git.Repo.init(temp_dir.name, initial_branch="main")
+        self.addCleanup(self.repo.close)
+        # Do not depend on the git configuration of whoever runs the tests.
+        with self.repo.config_writer() as config:
+            config.set_value("user", "name", "Test")
+            config.set_value("user", "email", "test@example.com")
+            config.set_value("tag", "gpgSign", "false")
+
+        self._commit("shared.txt", b"shared\n", "Initial commit")
+        self.repo.git.checkout("-b", "feature")
+        self._commit("feature.txt", b"feature\n", "Add feature")
+        self.repo.git.checkout("main")
+        self._commit("main_only.txt", b"main\n", "Advance main")
+        self.repo.git.checkout("feature")
+
+    def _commit(self, name: str, content: bytes, message: str) -> None:
+        """Write a file and commit it to the current branch."""
+        with open(os.path.join(self.repo.working_dir, name), "wb") as f:
+            f.write(content)
+        self.repo.index.add([name])
+        self.repo.index.commit(message)
+
+    def test_ignores_changes_made_only_on_base(self) -> None:
+        stat = get_diff_stat(self.repo, "main", "feature")
+        diff, _ = get_diff(self.repo, "main", "feature")
+        for text in (stat, diff):
+            self.assertIn("feature.txt", text)
+            self.assertNotIn("main_only.txt", text)
 
 
 # ---------------------------------------------------------------------------

@@ -41,7 +41,7 @@ def get_commits_between(repo: git.Repo, base: str, head: str) -> list[git.Commit
 
 
 def get_diff_stat(repo: git.Repo, base: str, head: str) -> str:
-    """Return a --stat summary of files changed between base and head.
+    """Return a --stat summary of files changed on head since it diverged from base.
 
     Args:
         repo: An open GitPython Repo object.
@@ -51,7 +51,7 @@ def get_diff_stat(repo: git.Repo, base: str, head: str) -> str:
     Returns:
         A multi-line string with file-change statistics.
     """
-    return repo.git.diff(base, head, stat=True)
+    return repo.git.diff(f"{base}...{head}", stat=True)
 
 
 def get_diff(
@@ -60,7 +60,10 @@ def get_diff(
     head: str,
     max_lines: int = MAX_DIFF_LINES,
 ) -> tuple[str, bool]:
-    """Return the unified diff between base and head, truncated to max_lines.
+    """Return the unified diff of head since it diverged from base.
+
+    Changes made only on base after the two diverged are not included. The diff is
+    truncated to max_lines.
 
     Args:
         repo: An open GitPython Repo object.
@@ -71,8 +74,8 @@ def get_diff(
     Returns:
         A tuple of (diff_text, was_truncated).
     """
-    full_diff: str = repo.git.diff(base, head)
-    lines = full_diff.splitlines()
+    full_diff: str = repo.git.diff(f"{base}...{head}")
+    lines = full_diff.split("\n")
     if len(lines) > max_lines:
         return "\n".join(lines[:max_lines]), True
     return full_diff, False
