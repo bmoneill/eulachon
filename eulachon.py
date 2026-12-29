@@ -81,6 +81,37 @@ def get_diff(
     return full_diff, False
 
 
+def get_subject(commit: git.Commit) -> str:
+    """Return the first line of a commit message.
+
+    Args:
+        commit: The commit to describe.
+
+    Returns:
+        The subject line, or '(no message)' if the commit message is empty.
+    """
+    message = commit.message
+    # GitPython leaves the message as bytes when it cannot decode it.
+    if isinstance(message, bytes):
+        message = message.decode("utf-8", "replace")
+    lines = message.strip().splitlines()
+    return lines[0] if lines else "(no message)"
+
+
+def replace_surrogates(text: str) -> str:
+    """Replace lone surrogates, which cannot be encoded as UTF-8, with U+FFFD.
+
+    GitPython decodes bytes that are not valid UTF-8 to surrogates.
+
+    Args:
+        text: Text that may contain surrogates.
+
+    Returns:
+        The text with every surrogate replaced.
+    """
+    return "".join("\ufffd" if "\ud800" <= c <= "\udfff" else c for c in text)
+
+
 def build_prompt(
     commits: list[git.Commit],
     stat: str,
@@ -105,8 +136,7 @@ def build_prompt(
     commit_lines: list[str] = []
     for c in commits:
         short_hash = c.hexsha[:8]
-        subject = c.message.strip().splitlines()[0]
-        commit_lines.append(f"  {short_hash}  {subject}")
+        commit_lines.append(f"  {short_hash}  {get_subject(c)}")
 
     commit_section = "\n".join(commit_lines) if commit_lines else "  (no commits found)"
 
@@ -116,14 +146,20 @@ def build_prompt(
         else ""
     )
 
-    stat_section = stat.strip() if stat.strip() else "(no file changes)"
+    stat_section = textwrap.dedent(stat).strip() or "(no file changes)"
 
-    prompt = textwrap.dedent(f"""\
+    # Use a fence that is longer than any run of backticks in the diff.
+    fence = "```"
+    while fence in diff:
+        fence += "`"
+
+    # Dedent before formatting, as the inserted text has its own indentation.
+    prompt = textwrap.dedent("""\
         You are a technical writer generating a changelog for a software project.
 
         Analyze the git changes introduced in '{head}' compared to '{base}'.
 
-        ## Commits ({len(commits)} total)
+        ## Commits ({commit_count} total)
 
         {commit_section}
 
@@ -133,9 +169,9 @@ def build_prompt(
 
         ## Code Diff
         {truncation_note}
-        ```diff
+        {fence}diff
         {diff}
-        ```
+        {fence}
 
         Generate a clear, user-focused changelog in Markdown format. \
 Include only sections that have relevant content:
@@ -151,8 +187,17 @@ Include only sections that have relevant content:
         - Write from the perspective of someone consuming or using this software.
         - Be specific but concise; avoid raw commit hashes or internal implementation jargon.
         - Omit any section that has no relevant changes.
-    """)
-    return prompt
+    """).format(
+        head=head,
+        base=base,
+        commit_count=len(commits),
+        commit_section=commit_section,
+        stat_section=stat_section,
+        truncation_note=truncation_note,
+        fence=fence,
+        diff=diff,
+    )
+    return replace_surrogates(prompt)
 
 
 def generate_with_claude(prompt: str, model: str, api_key: str) -> str:

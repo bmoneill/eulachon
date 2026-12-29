@@ -261,6 +261,53 @@ class TestBuildPrompt(unittest.TestCase):
         self.assertIn("bbbb0000", prompt)
         self.assertIn("Second commit", prompt)
 
+    def test_empty_commit_message_gets_placeholder(self) -> None:
+        for message in ("", "\n \n"):
+            with self.subTest(message=message):
+                commits = [_make_mock_commit("abcdef1234567890", message)]
+                prompt = build_prompt(commits, "", "", False, "main", "feature")
+                self.assertIn("  abcdef12  (no message)\n", prompt)
+
+    def test_decodes_bytes_commit_message(self) -> None:
+        commit = _make_mock_commit()
+        commit.message = b"Add caf\xe9\n\nBody"
+        prompt = build_prompt([commit], "", "", False, "main", "feature")
+        self.assertIn("  abcdef12  Add caf\ufffd\n", prompt)
+
+    def test_replaces_surrogates_everywhere(self) -> None:
+        commits = [_make_mock_commit(message="subject\udce9")]
+        prompt = build_prompt(
+            commits,
+            "stat\udce9",
+            "diff\udce9 \u00e9 \U0001f41f",
+            False,
+            "b\udce9",
+            "h\udce9",
+        )
+        prompt.encode("utf-8")
+        for text in ("subject", "stat", "diff", "b", "h"):
+            self.assertIn(f"{text}\ufffd", prompt)
+        self.assertIn("\u00e9 \U0001f41f", prompt)
+
+    def test_template_is_not_indented(self) -> None:
+        stat = " a.py | 1 +\n b.py | 1 +\n 2 files changed"
+        for diff in ("+no indent", "        +deep\n    +less", ""):
+            with self.subTest(diff=diff):
+                prompt = build_prompt([], stat, diff, True, "main", "feature")
+                rest = prompt.replace(f"```diff\n{diff}\n```", "")
+                indented = [line for line in rest.split("\n") if line.startswith(" ")]
+                self.assertEqual(indented, ["  (no commits found)"])
+
+    def test_diff_is_not_modified(self) -> None:
+        diff = "+    {x} {{y}} {base} %s %(z)s \\n\n \n\t+tab  \n-        old"
+        prompt = build_prompt([], "", diff, False, "main", "feature")
+        self.assertIn(f"\n```diff\n{diff}\n```\n", prompt)
+
+    def test_fence_is_longer_than_backticks_in_diff(self) -> None:
+        diff = " ```\n+````python\n ```"
+        prompt = build_prompt([], "", diff, False, "main", "feature")
+        self.assertIn(f"\n`````diff\n{diff}\n`````\n", prompt)
+
 
 # ---------------------------------------------------------------------------
 # git helpers on a real repository
@@ -295,12 +342,32 @@ class TestWithRealRepository(unittest.TestCase):
         self.repo.index.add([name])
         self.repo.index.commit(message)
 
+    def _generate(self, base: str, head: str) -> str:
+        """Run generate_changelog and return the prompt that the LLM would get."""
+        with patch("eulachon.generate_with_claude", return_value="ok") as mock_gen:
+            generate_changelog(
+                str(self.repo.working_dir),
+                base,
+                head,
+                "anthropic",
+                model="haiku",
+                api_key="key",
+                max_diff_lines=3000,
+            )
+        return mock_gen.call_args[0][0]
+
     def test_ignores_changes_made_only_on_base(self) -> None:
         stat = get_diff_stat(self.repo, "main", "feature")
         diff, _ = get_diff(self.repo, "main", "feature")
         for text in (stat, diff):
             self.assertIn("feature.txt", text)
             self.assertNotIn("main_only.txt", text)
+
+    def test_prompt_is_encodable_with_non_utf8_diff_and_empty_message(self) -> None:
+        self._commit("latin1.txt", b"caf\xe9\n", "")
+        prompt = self._generate("main", "feature")
+        self.assertIn("+caf\ufffd", prompt.encode("utf-8").decode("utf-8"))
+        self.assertIn("(no message)", prompt)
 
 
 # ---------------------------------------------------------------------------
