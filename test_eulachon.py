@@ -24,7 +24,16 @@ from eulachon import (
     get_commits_between,
     get_diff,
     get_diff_stat,
+    DEFAULT_CONFIG,
+    get_config_path,
+    load_config,
+    main,
+    write_default_config,
 )
+
+import importlib.metadata
+import io
+import tempfile
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -645,7 +654,7 @@ class TestGenerateChangelog(unittest.TestCase):
         _, used_model, _ = mock_gen.call_args[0]
         self.assertEqual(used_model, "claude-3-haiku")
 
-    # --- API key resolution ---
+    # --- diff size limit ---
 
     @patch("eulachon.generate_with_claude", return_value="ok")
     @patch("eulachon.git.Repo")
@@ -671,6 +680,385 @@ class TestGenerateChangelog(unittest.TestCase):
             )
 
         mock_get_diff.assert_called_once_with(ANY, "main", "feat", max_lines=42)
+
+
+# ---------------------------------------------------------------------------
+# Command line and configuration
+# ---------------------------------------------------------------------------
+
+
+class MainTestCase(unittest.TestCase):
+    """Runs main() with a temporary HOME, a clean environment and no real API."""
+
+    def setUp(self) -> None:
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.home = temp_dir.name
+        self.config_file = os.path.join(self.home, ".config", "eulachon", "config.toml")
+
+        patches = [
+            patch.dict(os.environ, {"HOME": self.home}, clear=True),
+            patch("eulachon.git.Repo"),
+            patch("eulachon.get_commits_between", return_value=[]),
+            patch("eulachon.get_diff_stat", return_value=""),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        self.mock_get_diff = self._start_patch("get_diff", ("diff", False))
+        self.mock_claude = self._start_patch("generate_with_claude", "from claude")
+        self.mock_openai = self._start_patch("generate_with_openai", "from openai")
+
+    def _start_patch(self, name: str, return_value: object) -> MagicMock:
+        """Patch a function of eulachon until the end of the test."""
+        patcher = patch(f"eulachon.{name}", return_value=return_value)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def write_config(self, text: str) -> None:
+        """Create the config file with the given text."""
+        os.makedirs(os.path.dirname(self.config_file), exist_ok=True)
+        with open(self.config_file, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def run_main(self, *args: str, refs: bool = True) -> tuple[int, str, str]:
+        """Run main() and return (exit status, stdout, stderr)."""
+        argv = ["eulachon", *(["--base", "main", "--head", "feat"] if refs else [])]
+        status = 0
+        with (
+            patch("sys.argv", [*argv, *args]),
+            patch("sys.stdout", new_callable=io.StringIO) as stdout,
+            patch("sys.stderr", new_callable=io.StringIO) as stderr,
+        ):
+            try:
+                main()
+            except SystemExit as exc:
+                status = exc.code or 0
+        return status, stdout.getvalue(), stderr.getvalue()
+
+    def assert_claude_called(self, model: str, api_key: str) -> None:
+        """Assert that only Claude was called, with this model and key."""
+        self.mock_claude.assert_called_once_with(ANY, model, api_key)
+        self.mock_openai.assert_not_called()
+
+    def assert_openai_called(self, model: str, api_key: str) -> None:
+        """Assert that only OpenAI was called, with this model and key."""
+        self.mock_openai.assert_called_once_with(ANY, model, api_key)
+        self.mock_claude.assert_not_called()
+
+    def assert_fails(self, *args: str) -> str:
+        """Assert that main() reports an error without output or API call."""
+        status, stdout, stderr = self.run_main(*args)
+        self.assertEqual(status, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("Error: ", stderr)
+        self.mock_claude.assert_not_called()
+        self.mock_openai.assert_not_called()
+        return stderr
+
+
+class TestMainProviderSelection(MainTestCase):
+    # --- automatic selection ---
+
+    def test_anthropic_only(self) -> None:
+        os.environ["ANTHROPIC_API_KEY"] = "ant-key"
+        self.run_main()
+        self.assert_claude_called(CLAUDE_MODEL, "ant-key")
+
+    def test_openai_only(self) -> None:
+        os.environ["OPENAI_API_KEY"] = "oai-key"
+        self.run_main()
+        self.assert_openai_called(OPENAI_MODEL, "oai-key")
+
+    def test_anthropic_is_preferred_when_both_have_keys(self) -> None:
+        os.environ["ANTHROPIC_API_KEY"] = "ant-key"
+        os.environ["OPENAI_API_KEY"] = "oai-key"
+        self.run_main()
+        self.assert_claude_called(CLAUDE_MODEL, "ant-key")
+
+    def test_disabled_provider_is_skipped(self) -> None:
+        self.write_config(
+            'anthropic_api_key = "none"\n'
+            'anthropic_api_key_env = "None"\n'
+            'openai_api_key = "oai-key"\n'
+        )
+        os.environ["ANTHROPIC_API_KEY"] = "ant-key"
+        self.run_main()
+        self.assert_openai_called(OPENAI_MODEL, "oai-key")
+
+    def test_all_providers_disabled(self) -> None:
+        self.write_config(
+            'anthropic_api_key = "none"\nanthropic_api_key_env = "none"\n'
+            'openai_api_key = "none"\nopenai_api_key_env = "none"\n'
+        )
+        self.assertIn("disabled", self.assert_fails("--api-key", "cli-key"))
+
+    # --- explicit selection ---
+
+    def test_each_provider_gets_only_its_own_key_and_model(self) -> None:
+        self.write_config(
+            'anthropic_model = "ant-model"\nanthropic_api_key = "ant-key"\n'
+            'openai_model = "oai-model"\nopenai_api_key = "oai-key"\n'
+        )
+        self.run_main("--provider", "openai")
+        self.assert_openai_called("oai-model", "oai-key")
+
+        self.mock_openai.reset_mock()
+        self.run_main("--provider", "anthropic")
+        self.assert_claude_called("ant-model", "ant-key")
+
+    def test_key_of_other_provider_is_never_used(self) -> None:
+        for provider, other in (("openai", "anthropic"), ("anthropic", "openai")):
+            for source in ("environment", "config"):
+                with self.subTest(provider=provider, source=source):
+                    self.write_config("")
+                    env = {}
+                    if source == "config":
+                        self.write_config(f'{other}_api_key = "other-key"\n')
+                    else:
+                        env = {f"{other.upper()}_API_KEY": "other-key"}
+                    with patch.dict(os.environ, env):
+                        stderr = self.assert_fails("--provider", provider)
+                    self.assertIn(f"{provider.upper()}_API_KEY", stderr)
+                    self.assertNotIn("other-key", stderr)
+
+    def test_rejects_unknown_provider(self) -> None:
+        status, _, stderr = self.run_main("--provider", "claude")
+        self.assertEqual(status, 2)
+        self.assertIn("invalid choice", stderr)
+
+
+class TestMainPrecedence(MainTestCase):
+    # --- API key resolution ---
+
+    def test_cli_key_overrides_environment_and_config(self) -> None:
+        self.write_config('openai_api_key = "config-key"\n')
+        os.environ["OPENAI_API_KEY"] = "env-key"
+        self.run_main("--provider", "openai", "--api-key", "cli-key")
+        self.assert_openai_called(OPENAI_MODEL, "cli-key")
+
+    def test_environment_overrides_config(self) -> None:
+        self.write_config('anthropic_api_key = "config-key"\n')
+        os.environ["ANTHROPIC_API_KEY"] = "env-key"
+        self.run_main()
+        self.assert_claude_called(CLAUDE_MODEL, "env-key")
+
+    def test_empty_strings_count_as_unset(self) -> None:
+        self.write_config(
+            'anthropic_model = ""\n'
+            'anthropic_api_key = "config-key"\n'
+            'anthropic_api_key_env = ""\n'
+        )
+        os.environ["ANTHROPIC_API_KEY"] = ""
+        self.run_main("--api-key", "", "--model", "")
+        self.assert_claude_called(CLAUDE_MODEL, "config-key")
+
+    def test_custom_environment_variable(self) -> None:
+        self.write_config('anthropic_api_key_env = "MY_KEY"\n')
+        os.environ["ANTHROPIC_API_KEY"] = "default-key"
+        os.environ["MY_KEY"] = "my-key"
+        self.run_main()
+        self.assert_claude_called(CLAUDE_MODEL, "my-key")
+
+    def test_none_disables_only_that_source(self) -> None:
+        self.write_config(
+            'anthropic_api_key = "config-key"\nanthropic_api_key_env = "NONE"\n'
+        )
+        os.environ["ANTHROPIC_API_KEY"] = "env-key"
+        self.run_main()
+        self.assert_claude_called(CLAUDE_MODEL, "config-key")
+
+    def test_cli_key_without_provider_uses_first_enabled_provider(self) -> None:
+        self.run_main("--api-key", "cli-key")
+        self.assert_claude_called(CLAUDE_MODEL, "cli-key")
+
+        self.mock_claude.reset_mock()
+        self.write_config(
+            'anthropic_api_key = "none"\nanthropic_api_key_env = "none"\n'
+        )
+        self.run_main("--api-key", "cli-key")
+        self.assert_openai_called(OPENAI_MODEL, "cli-key")
+
+    def test_no_key_explains_how_to_supply_one(self) -> None:
+        self.write_config("")
+        stderr = self.assert_fails()
+        for hint in (
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            self.config_file,
+            "--api-key",
+        ):
+            self.assertIn(hint, stderr)
+
+    def test_key_set_as_variable_name_by_mistake_is_not_printed(self) -> None:
+        self.write_config('anthropic_api_key_env = "sk-ant-secret"\n')
+        self.assertNotIn("sk-ant-secret", self.assert_fails())
+
+    # --- other settings ---
+
+    def test_cli_model_overrides_config(self) -> None:
+        self.write_config('openai_model = "config-model"\nopenai_api_key = "key"\n')
+        self.run_main("--model", "cli-model")
+        self.assert_openai_called("cli-model", "key")
+
+    def test_max_diff_lines(self) -> None:
+        for config, args, expected in (
+            ("", [], MAX_DIFF_LINES),
+            ("max_diff_lines = 7\n", [], 7),
+            ("max_diff_lines = 7\n", ["--max-diff-lines", "0"], 0),
+        ):
+            with self.subTest(config=config, args=args):
+                self.write_config(config)
+                self.run_main("--api-key", "key", *args)
+                self.assertEqual(
+                    self.mock_get_diff.call_args[1]["max_lines"], expected
+                )
+
+
+class TestMainConfigFile(MainTestCase):
+    # --- location ---
+
+    def test_config_path(self) -> None:
+        self.assertEqual(get_config_path(), self.config_file)
+        os.environ["XDG_CONFIG_HOME"] = "relative/path"
+        self.assertEqual(get_config_path(), self.config_file)
+        os.environ["XDG_CONFIG_HOME"] = os.path.join(self.home, "xdg")
+        self.assertEqual(
+            get_config_path(),
+            os.path.join(self.home, "xdg", "eulachon", "config.toml"),
+        )
+
+    # --- first run ---
+
+    def test_first_run_writes_config_and_continues(self) -> None:
+        os.environ["ANTHROPIC_API_KEY"] = "ant-key"
+        status, stdout, stderr = self.run_main()
+        self.assertEqual((status, stdout), (0, "from claude\n"))
+        self.assertIn(f"Default config written to {self.config_file}", stderr)
+        self.assertEqual(load_config(self.config_file), DEFAULT_CONFIG)
+
+        self.assertEqual(self.run_main(), (0, "from claude\n", ""))
+
+    def test_first_run_without_key_writes_config_and_fails(self) -> None:
+        stderr = self.assert_fails()
+        self.assertIn("No API key found", stderr)
+        self.assertTrue(os.path.exists(self.config_file))
+
+    def test_config_is_created_private(self) -> None:
+        old_umask = os.umask(0)
+        self.addCleanup(os.umask, old_umask)
+        with patch("eulachon.os.open", wraps=os.open) as mock_open:
+            self.run_main()
+        self.assertEqual(mock_open.call_args[0][2], 0o600)
+        self.assertEqual(os.stat(self.config_file).st_mode & 0o777, 0o600)
+
+    def test_existing_config_is_never_overwritten(self) -> None:
+        self.write_config("max_diff_lines = 7\n")
+        with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            write_default_config(self.config_file)
+        self.assertIn("Warning", stderr.getvalue())
+        with open(self.config_file, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "max_diff_lines = 7\n")
+
+    def test_unwritable_config_dir_is_only_a_warning(self) -> None:
+        with open(os.path.join(self.home, ".config"), "w", encoding="utf-8"):
+            pass  # a file where the directory should be
+        os.environ["OPENAI_API_KEY"] = "oai-key"
+        status, stdout, stderr = self.run_main()
+        self.assertEqual((status, stdout), (0, "from openai\n"))
+        self.assertIn("Warning: Could not write default config", stderr)
+
+    # --- existing files ---
+
+    def test_config_generated_by_earlier_versions(self) -> None:
+        old_config = (
+            'anthropic_api_key = "PUT_ANTHROPIC_API_KEY_HERE"\n'
+            'anthropic_api_key_env = "PUT_ANTHROPIC_API_KEY_ENV_VAR_HERE"\n'
+            'openai_api_key = "PUT_OPENAI_API_KEY_HERE"\n'
+            'openai_api_key_env = "PUT_OPENAI_API_KEY_ENV_VAR_HERE"\n'
+        )
+        self.write_config(old_config)
+        self.assertEqual(load_config(self.config_file), DEFAULT_CONFIG)
+
+        self.write_config(old_config.replace("PUT_OPENAI_API_KEY_HERE", "oai-key"))
+        self.run_main()
+        self.assert_openai_called(OPENAI_MODEL, "oai-key")
+
+    def test_invalid_config(self) -> None:
+        os.environ["ANTHROPIC_API_KEY"] = "ant-key"
+        for text, message in (
+            ("anthropic_api_key=ANTHROPIC_API_KEY\n", "line 1"),
+            ('a = [ "m"\nb = "k"=\n', self.config_file),  # IndexError in toml
+            ('max_diff_lines = "3000"\n', "'max_diff_lines' must be an integer"),
+            ("max_diff_lines = true\n", "'max_diff_lines' must be an integer"),
+            ("openai_api_key = 5\n", "'openai_api_key' must be a string"),
+        ):
+            with self.subTest(text=text):
+                self.write_config(text)
+                stderr = self.assert_fails()
+                self.assertIn(f"Invalid config file {self.config_file}", stderr)
+                self.assertIn(message, stderr)
+
+    def test_config_with_byte_order_mark(self) -> None:
+        self.write_config('\ufeffopenai_api_key = "oai-key"\n')
+        self.run_main()
+        self.assert_openai_called(OPENAI_MODEL, "oai-key")
+
+    def test_unreadable_config(self) -> None:
+        os.makedirs(self.config_file)  # a directory cannot be read as a file
+        self.assertIn("Could not read the config file", self.assert_fails())
+
+
+class TestMainOutput(MainTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_config('anthropic_api_key = "ant-key"\n')
+
+    def test_writes_only_changelog_to_stdout(self) -> None:
+        self.assertEqual(self.run_main(), (0, "from claude\n", ""))
+
+    def test_output_file(self) -> None:
+        path = os.path.join(self.home, "CHANGELOG.md")
+        status, stdout, stderr = self.run_main("--output", path)
+        self.assertEqual((status, stdout), (0, ""))
+        self.assertIn(path, stderr)
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "from claude")
+
+    def test_changelog_is_not_lost_when_output_fails(self) -> None:
+        path = os.path.join(self.home, "missing", "CHANGELOG.md")
+        status, stdout, stderr = self.run_main("--output", path)
+        self.assertEqual((status, stdout), (1, "from claude\n"))
+        self.assertIn("Error: ", stderr)
+        self.assertIn(path, stderr)
+
+    def test_generation_errors_are_reported_without_traceback(self) -> None:
+        for error in (ValueError, EnvironmentError, ImportError, RuntimeError):
+            with self.subTest(error=error):
+                self.mock_claude.side_effect = error("it broke")
+                self.assertEqual(self.run_main(), (1, "", "Error: it broke\n"))
+
+
+class TestMainHelpAndVersion(MainTestCase):
+    def test_help_has_no_side_effects(self) -> None:
+        status, stdout, stderr = self.run_main("--help", refs=False)
+        self.assertEqual((status, stderr), (0, ""))
+        self.assertIn("usage: eulachon", stdout)
+        self.assertNotIn("--provider claude", stdout)
+        self.assertEqual(os.listdir(self.home), [])
+
+    def test_version_of_installed_package(self) -> None:
+        with patch("eulachon.importlib.metadata.version", return_value="1.2.3"):
+            result = self.run_main("--version", refs=False)
+        self.assertEqual(result, (0, "eulachon 1.2.3\n", ""))
+        self.assertEqual(os.listdir(self.home), [])
+
+    def test_version_when_not_installed(self) -> None:
+        error = importlib.metadata.PackageNotFoundError("eulachon")
+        with patch("eulachon.importlib.metadata.version", side_effect=error):
+            result = self.run_main("--version", refs=False)
+        self.assertEqual(result, (0, "eulachon unknown (not installed)\n", ""))
 
 
 if __name__ == "__main__":

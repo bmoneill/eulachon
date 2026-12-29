@@ -3,17 +3,17 @@
 eulachon - Generate changelogs from git diffs using LLM APIs (Claude or OpenAI).
 
 Usage:
-    python eulachon.py --base main --head feature/my-feature --provider claude
+    python eulachon.py --base main --head feature/my-feature --provider anthropic
     python eulachon.py --base v1.0.0 --head v1.1.0 --provider openai --output CHANGELOG.md
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import os
 import sys
 import textwrap
-from typing import Optional
 
 import git
 import toml
@@ -28,6 +28,7 @@ MAX_OUTPUT_TOKENS = 16000
 
 ANTHROPIC_S = "anthropic"
 OPENAI_S = "openai"
+PROVIDERS = (ANTHROPIC_S, OPENAI_S)
 
 
 def get_commits_between(repo: git.Repo, base: str, head: str) -> list[git.Commit]:
@@ -346,121 +347,240 @@ def generate_changelog(
 
 ### CONFIG STUFF ###
 
+DEFAULT_CONFIG = {
+    "max_diff_lines": MAX_DIFF_LINES,
+    "anthropic_model": CLAUDE_MODEL,
+    "anthropic_api_key": "",
+    "anthropic_api_key_env": "ANTHROPIC_API_KEY",
+    "openai_model": OPENAI_MODEL,
+    "openai_api_key": "",
+    "openai_api_key_env": "OPENAI_API_KEY",
+}
+
+# Written to the config file by earlier versions, these count as unset.
+PLACEHOLDERS = (
+    "PUT_ANTHROPIC_API_KEY_HERE",
+    "PUT_ANTHROPIC_API_KEY_ENV_VAR_HERE",
+    "PUT_OPENAI_API_KEY_HERE",
+    "PUT_OPENAI_API_KEY_ENV_VAR_HERE",
+)
+
+
+def get_config_path() -> str:
+    """Return the path of the configuration file.
+
+    Returns:
+        The path below $XDG_CONFIG_HOME if that is an absolute path, otherwise
+        the path below ~/.config.
+    """
+    config_home = os.environ.get("XDG_CONFIG_HOME", "")
+    if not os.path.isabs(config_home):
+        config_home = os.path.expanduser("~/.config")
+    return os.path.join(config_home, "eulachon", "config.toml")
+
+
+def merge_config(user_config: dict) -> dict:
+    """Merge the user's settings over the default configuration.
+
+    Args:
+        user_config: Settings read from the configuration file.
+
+    Returns:
+        A dict with every known setting. Empty strings and placeholders are
+        replaced by the default. API key settings of "none" become None.
+
+    Raises:
+        ValueError: If a setting has the wrong type.
+    """
+    config = {}
+    for name, default in DEFAULT_CONFIG.items():
+        value = user_config.get(name, default)
+        # bool is a subclass of int, but true is not a number of lines
+        if not isinstance(value, type(default)) or isinstance(value, bool):
+            expected = "an integer" if isinstance(default, int) else "a string"
+            raise ValueError(f"'{name}' must be {expected}")
+        if isinstance(value, str):
+            value = value.strip()
+            if not value or value in PLACEHOLDERS:
+                value = default
+            elif "_api_key" in name and value.lower() == "none":
+                value = None
+        config[name] = value
+    return config
+
 
 def load_config(config_file: str) -> dict:
-    """Load configuration from a TOML file.
+    """Load configuration from a TOML file, creating the file if it is missing.
 
     Args:
         config_file: Path to the TOML configuration file.
-    """
-    if not os.path.exists(config_file):
-        return write_default_config(config_file)
 
-    with open(config_file, "r", encoding="utf-8") as f:
-        config = toml.load(f)
-    return config
+    Returns:
+        The user's settings merged over the default configuration.
+
+    Raises:
+        ValueError: If the file is not valid TOML or a setting has the wrong type.
+        EnvironmentError: If the file exists but cannot be read.
+    """
+    try:
+        with open(config_file, "r", encoding="utf-8-sig") as f:
+            return merge_config(toml.load(f))
+    except (FileNotFoundError, NotADirectoryError):
+        return write_default_config(config_file)
+    except OSError as exc:
+        raise EnvironmentError(f"Could not read the config file: {exc}") from exc
+    except (ValueError, IndexError) as exc:  # toml raises both for invalid files
+        raise ValueError(f"Invalid config file {config_file}: {exc}") from exc
 
 
 def write_default_config(config_file: str) -> dict:
     """Write the default configuration to a TOML file and return
     the default configuration as a dict.
 
+    An existing file is never overwritten. If the file cannot be written, a
+    warning is printed.
+
     Args:
         config_file: Path to the TOML configuration file.
+
+    Returns:
+        The default configuration.
     """
-    default_config = {
-        "max_diff_lines": MAX_DIFF_LINES,
-        "anthropic_model": CLAUDE_MODEL,
-        "anthropic_api_key": "PUT_ANTHROPIC_API_KEY_HERE",
-        "anthropic_api_key_env": "PUT_ANTHROPIC_API_KEY_ENV_VAR_HERE",
-        "openai_model": OPENAI_MODEL,
-        "openai_api_key": "PUT_OPENAI_API_KEY_HERE",
-        "openai_api_key_env": "PUT_OPENAI_API_KEY_ENV_VAR_HERE",
-    }
     try:
         os.makedirs(os.path.dirname(config_file), exist_ok=True)
-        with open(config_file, "w", encoding="utf-8") as f:
-            toml.dump(default_config, f)
-    except Exception as e:
+        # The file is meant to hold API keys, so only the owner may read it
+        fd = os.open(config_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with open(fd, "w", encoding="utf-8") as f:
+            toml.dump(DEFAULT_CONFIG, f)
+    except OSError as exc:
         print(
-            f"Warning: Could not write default config to {config_file}: {e}",
+            f"Warning: Could not write default config to {config_file}: {exc}",
             file=sys.stderr,
         )
     else:
         print(
-            f"Default config written to {config_file}. Please edit it with your API keys."
+            f"Default config written to {config_file}. "
+            "Edit it to set your API keys and default models.",
+            file=sys.stderr,
         )
-        exit(0)
+    return dict(DEFAULT_CONFIG)
 
 
-def main() -> None:
-    """Entry point for the CLI."""
-    config_file = os.path.expanduser("~/.config/eulachon/config.toml")
-    config = load_config(config_file)
-    api_key = None
-    provider: str = ""
+def resolve_api_key(config: dict, provider: str) -> str | None:
+    """Look up the API key of a provider in the environment and the config.
 
-    for key in [
-        "anthropic_api_key",
-        "anthropic_api_key_env",
-        "openai_api_key",
-        "openai_api_key_env",
-    ]:
-        if config.get(key) and config[key].lower() == "none":
-            config[key] = None
+    Args:
+        config: The merged configuration.
+        provider: LLM provider whose key to look up.
 
-    # Default to whichever provider has an API key set, or exit with an error if neither is set.
-    if config["anthropic_api_key"] is None and config["anthropic_api_key_env"] is None:
-        if config["openai_api_key"] is None and config["openai_api_key_env"] is None:
-            print(
-                f"Error: No API keys found in {config_file}. Please add your API keys.",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        else:
-            provider = "openai"
-            if config["openai_api_key_env_var"] is not None:
-                api_key = os.environ.get(config["openai_api_key_env"])
-            elif config["openai_api_key"] is not None:
-                api_key = config["openai_api_key"]
-            else:
-                print(
-                    f"Error: No OpenAI API key found in {config_file} or environment variable.",
-                    file=sys.stderr,
-                )
-                sys.exit(1)
-            model = config["openai_model"]
+    Returns:
+        The environment variable's value if set, otherwise the key from the
+        config, or None if there is neither.
+    """
+    env_name = config[f"{provider}_api_key_env"]
+    env_key = os.environ.get(env_name, "").strip() if env_name else ""
+    return env_key or config[f"{provider}_api_key"] or None
+
+
+def resolve_provider(
+    config: dict, provider: str | None, api_key: str | None
+) -> tuple[str, str]:
+    """Choose the provider and the API key to use for it.
+
+    Args:
+        config: The merged configuration.
+        provider: Provider given on the command line, if any.
+        api_key: API key given on the command line, if any.
+
+    Returns:
+        A tuple of (provider, api_key).
+
+    Raises:
+        ValueError: If there is no API key for the provider, or for any provider
+            if none was given.
+    """
+    if provider:
+        candidates = [provider]
     else:
-        provider = "anthropic"
-        if config["anthropic_api_key_env"] is not None:
-            api_key = os.environ.get(config["anthropic_api_key_env"])
-        elif config["anthropic_api_key"] is not None:
-            api_key = config["anthropic_api_key"]
-        else:
-            print(
-                f"Error: No Anthropic API key found in {config_file} or environment variable.",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        model = config["anthropic_model"]
+        # A provider is disabled if both of its key settings are "none"
+        candidates = [
+            name
+            for name in PROVIDERS
+            if config[f"{name}_api_key"] is not None
+            or config[f"{name}_api_key_env"] is not None
+        ]
+    if not candidates:
+        raise ValueError(
+            f"All providers are disabled in {get_config_path()}. "
+            "Enable one there, or pass --provider and --api-key."
+        )
 
-    # Parse args
+    for name in candidates:
+        key = (api_key or "").strip() or resolve_api_key(config, name)
+        if key:
+            return name, key
+
+    # Skip anything that is no variable name: it may be a key set by mistake
+    env_names = [config[f"{name}_api_key_env"] or "" for name in candidates]
+    env_hint = " or ".join(name for name in env_names if name.isidentifier())
+    raise ValueError(
+        f"No API key found for {' or '.join(candidates)}. "
+        + (f"Set the environment variable {env_hint}, or " if env_hint else "")
+        + f"add a key to {get_config_path()}, or pass --api-key."
+    )
+
+
+### COMMAND LINE ###
+
+
+def get_version() -> str:
+    """Return the version of the installed package.
+
+    Returns:
+        The version, or a note if eulachon runs from a checkout without being
+        installed.
+    """
+    try:
+        return importlib.metadata.version("eulachon")
+    except importlib.metadata.PackageNotFoundError:
+        return "unknown (not installed)"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Create the command line parser.
+
+    Returns:
+        The parser. Options that can also be set elsewhere default to None.
+    """
     parser = argparse.ArgumentParser(
         prog="eulachon",
         description="Generate a changelog from git diffs using an LLM.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=textwrap.dedent("""\
             examples:
-              %(prog)s --base main --head feature/my-feature --provider claude
-              %(prog)s --base v1.0.0 --head v1.1.0 --provider openai --model gpt-4o
-              %(prog)s --base main --head HEAD --provider claude --output CHANGELOG.md
+              %(prog)s --base main --head feature/my-feature
+              %(prog)s --base v1.0.0 --head v1.1.0 --provider openai --model gpt-6.1-terra
+              %(prog)s --base main --head HEAD --provider anthropic --output CHANGELOG.md
 
-            environment variables:
-              ANTHROPIC_API_KEY   required when --provider claude
-              OPENAI_API_KEY      required when --provider openai
+            API key, first match wins:
+              1. --api-key
+              2. the environment variable ANTHROPIC_API_KEY or OPENAI_API_KEY
+                 (the config file can name a different one)
+              3. anthropic_api_key or openai_api_key in the config file
+
+            config file:
+              $XDG_CONFIG_HOME/eulachon/config.toml if XDG_CONFIG_HOME is an absolute
+              path, otherwise ~/.config/eulachon/config.toml. Created on the first run.
+              Its settings override the built-in defaults; options override both.
         """),
     )
 
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {get_version()}",
+        help="show the version and exit",
+    )
     parser.add_argument(
         "--repo",
         default=".",
@@ -481,79 +601,93 @@ def main() -> None:
     )
     parser.add_argument(
         "--provider",
-        default=provider,
-        type=str,
-        required=False,
-        choices=[ANTHROPIC_S, OPENAI_S],
-        help="LLM provider to use for generation",
+        choices=PROVIDERS,
+        help=(
+            "LLM provider to use for generation (default: the first of "
+            f"{', '.join(PROVIDERS)} that has an API key)"
+        ),
     )
     parser.add_argument(
         "--model",
-        default=model,
-        required=False,
         metavar="NAME",
         help=(
-            f"model to use (default: {CLAUDE_MODEL!r} for claude, "
-            f"{OPENAI_MODEL!r} for openai)"
+            "model to use (default: the provider's model in the config file, or "
+            f"{CLAUDE_MODEL!r} for anthropic, {OPENAI_MODEL!r} for openai)"
         ),
     )
     parser.add_argument(
         "--api-key",
-        default=api_key,
         metavar="KEY",
-        help="API key",
+        help=(
+            "API key for the provider; without --provider it is used for the "
+            "first provider that is not disabled in the config file"
+        ),
     )
     parser.add_argument(
         "--max-diff-lines",
         type=int,
-        default=config["max_diff_lines"],
         metavar="N",
-        help="max diff lines to send to the LLM",
+        help=(
+            "max diff lines to send to the LLM (default: max_diff_lines in the "
+            f"config file, or {MAX_DIFF_LINES})"
+        ),
     )
     parser.add_argument(
         "--output",
-        default=None,
         metavar="FILE",
         help="write the changelog to a file instead of stdout",
     )
+    return parser
 
-    args = parser.parse_args()
 
-    if args.api_key is None:
-        print("Error: No API key provided")
-        sys.exit(1)
-    elif args.provider is None:
-        print("Error: No provider specified. Check your config and CLI arguments.")
-        sys.exit(1)
-    elif args.api_key is None or args.api_key.lower() == "none":
-        print(
-            "Error: No API key found. Check your config, CLI args, and environment variables."
-        )
-        sys.exit(1)
-    elif args.model is None:
-        print("Error: No model specified. Check your config and CLI arguments.")
-        sys.exit(1)
+def write_changelog(changelog: str, output: str | None) -> None:
+    """Write the changelog to a file, or to stdout if no file is given.
+
+    If the file cannot be written, the changelog is printed to stdout instead
+    and the program exits with status 1.
+
+    Args:
+        changelog: The generated changelog.
+        output: Path of the file to write, if any.
+    """
+    if not output:
+        print(changelog)
+        return
 
     try:
+        with open(output, "w", encoding="utf-8") as f:
+            f.write(changelog)
+    except OSError as exc:
+        print(f"Error: Could not write the changelog: {exc}", file=sys.stderr)
+        print(changelog)
+        sys.exit(1)
+    print(f"Changelog written to {output}", file=sys.stderr)
+
+
+def main() -> None:
+    """Entry point for the CLI."""
+    args = build_parser().parse_args()
+
+    try:
+        config = load_config(get_config_path())
+        provider, api_key = resolve_provider(config, args.provider, args.api_key)
+        max_diff_lines = args.max_diff_lines
+        if max_diff_lines is None:
+            max_diff_lines = config["max_diff_lines"]
         changelog = generate_changelog(
             repo_path=args.repo,
             base=args.base,
             head=args.head,
-            provider=args.provider,
-            model=args.model,
-            api_key=args.api_key,
-            max_diff_lines=args.max_diff_lines,
+            provider=provider,
+            model=args.model or config[f"{provider}_model"],
+            api_key=api_key,
+            max_diff_lines=max_diff_lines,
         )
-    except (ValueError, EnvironmentError, ImportError) as exc:
+    except (ValueError, EnvironmentError, ImportError, RuntimeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    if args.output:
-        with open(args.output, "w", encoding="utf-8") as f:
-            f.write(changelog)
-        print(f"Changelog written to {args.output}")
-    else:
-        print(changelog)
+    write_changelog(changelog, args.output)
 
 
 if __name__ == "__main__":
