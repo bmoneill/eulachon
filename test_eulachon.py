@@ -994,9 +994,16 @@ class TestMainProviderSelection(MainTestCase):
             'anthropic_api_key = "none"\nanthropic_api_key_env = "none"\n'
             'openai_api_key = "none"\nopenai_api_key_env = "none"\n'
         )
-        self.assertIn("disabled", self.assert_fails("--api-key", "cli-key"))
+        os.environ["ANTHROPIC_API_KEY"] = "ant-key"
+        os.environ["OPENAI_API_KEY"] = "oai-key"
+        self.assertIn("No API key found", self.assert_fails())
 
     # --- explicit selection ---
+
+    def test_disabled_provider_can_be_used_explicitly(self) -> None:
+        self.write_config('openai_api_key = "none"\nopenai_api_key_env = "none"\n')
+        self.run_main("--provider", "openai", "--api-key", "cli-key")
+        self.assert_openai_called(OPENAI_MODEL, "cli-key")
 
     def test_each_provider_gets_only_its_own_key_and_model(self) -> None:
         self.write_config(
@@ -1071,16 +1078,15 @@ class TestMainPrecedence(MainTestCase):
         self.run_main()
         self.assert_claude_called(CLAUDE_MODEL, "config-key")
 
-    def test_cli_key_without_provider_uses_first_enabled_provider(self) -> None:
-        self.run_main("--api-key", "cli-key")
-        self.assert_claude_called(CLAUDE_MODEL, "cli-key")
-
-        self.mock_claude.reset_mock()
-        self.write_config(
-            'anthropic_api_key = "none"\nanthropic_api_key_env = "none"\n'
-        )
-        self.run_main("--api-key", "cli-key")
-        self.assert_openai_called(OPENAI_MODEL, "cli-key")
+    def test_cli_key_requires_provider(self) -> None:
+        os.environ["ANTHROPIC_API_KEY"] = "env-key"
+        status, stdout, stderr = self.run_main("--api-key", "cli-key")
+        self.assertEqual((status, stdout), (2, ""))
+        self.assertIn("--api-key requires --provider", stderr)
+        self.assertNotIn("cli-key", stderr)
+        self.mock_claude.assert_not_called()
+        self.mock_openai.assert_not_called()
+        self.assertEqual(os.listdir(self.home), [])  # no config file written
 
     def test_no_key_explains_how_to_supply_one(self) -> None:
         self.write_config("")
@@ -1089,9 +1095,10 @@ class TestMainPrecedence(MainTestCase):
             "ANTHROPIC_API_KEY",
             "OPENAI_API_KEY",
             self.config_file,
-            "--api-key",
+            "--provider and --api-key",
         ):
             self.assertIn(hint, stderr)
+        self.assertNotIn("--provider", self.assert_fails("--provider", "openai"))
 
     def test_key_set_as_variable_name_by_mistake_is_not_printed(self) -> None:
         self.write_config('anthropic_api_key_env = "sk-ant-secret"\n')
@@ -1112,7 +1119,7 @@ class TestMainPrecedence(MainTestCase):
         ):
             with self.subTest(config=config, args=args):
                 self.write_config(config)
-                self.run_main("--api-key", "key", *args)
+                self.run_main("--provider", "openai", "--api-key", "key", *args)
                 self.assertEqual(
                     self.mock_get_diff.call_args[1]["max_lines"], expected
                 )
