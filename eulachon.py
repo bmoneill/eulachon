@@ -21,6 +21,14 @@ import toml
 CLAUDE_MODEL = "claude-sonnet-4-6"
 OPENAI_MODEL = "gpt-6-luna"
 MAX_DIFF_LINES = 3000
+# Keep the user's git settings from changing the format of the diff.
+DIFF_OPTIONS = (
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+)
 # Upper bound for one reply, including a reasoning model's hidden reasoning tokens.
 # The Anthropic SDK refuses non-streaming requests above about 21,000 tokens, and
 # gpt-4o accepts at most 16,384.
@@ -87,7 +95,7 @@ def get_diff_stat(repo: git.Repo, base: str, head: str) -> str:
     Returns:
         A multi-line string with file-change statistics.
     """
-    return repo.git.diff(f"{base}...{head}", stat=True)
+    return repo.git.diff(*DIFF_OPTIONS, f"{base}...{head}", stat=True)
 
 
 def get_diff(
@@ -110,7 +118,7 @@ def get_diff(
     Returns:
         A tuple of (diff_text, was_truncated).
     """
-    full_diff: str = repo.git.diff(f"{base}...{head}")
+    full_diff: str = repo.git.diff(*DIFF_OPTIONS, f"{base}...{head}")
     lines = full_diff.split("\n")
     if len(lines) > max_lines:
         return "\n".join(lines[:max_lines]), True

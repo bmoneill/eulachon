@@ -16,6 +16,7 @@ import git
 
 from eulachon import (
     CLAUDE_MODEL,
+    DIFF_OPTIONS,
     MAX_DIFF_LINES,
     OPENAI_MODEL,
     build_prompt,
@@ -190,7 +191,9 @@ class TestGetDiffStat(unittest.TestCase):
 
         result = get_diff_stat(mock_repo, "main", "feature")
 
-        mock_repo.git.diff.assert_called_once_with("main...feature", stat=True)
+        mock_repo.git.diff.assert_called_once_with(
+            *DIFF_OPTIONS, "main...feature", stat=True
+        )
         self.assertEqual(result, expected)
 
     def test_passes_refs_through(self) -> None:
@@ -199,7 +202,9 @@ class TestGetDiffStat(unittest.TestCase):
 
         get_diff_stat(mock_repo, "v1.0.0", "HEAD")
 
-        mock_repo.git.diff.assert_called_once_with("v1.0.0...HEAD", stat=True)
+        mock_repo.git.diff.assert_called_once_with(
+            *DIFF_OPTIONS, "v1.0.0...HEAD", stat=True
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -238,13 +243,13 @@ class TestGetDiff(unittest.TestCase):
         self.assertFalse(truncated)
         self.assertEqual(len(result.splitlines()), 10)
 
-    def test_calls_git_diff_without_extra_flags(self) -> None:
+    def test_calls_git_diff_with_format_options_only(self) -> None:
         mock_repo = MagicMock()
         mock_repo.git.diff.return_value = ""
 
         get_diff(mock_repo, "v1.0", "v2.0")
 
-        mock_repo.git.diff.assert_called_once_with("v1.0...v2.0")
+        mock_repo.git.diff.assert_called_once_with(*DIFF_OPTIONS, "v1.0...v2.0")
 
     def test_handles_empty_diff(self) -> None:
         mock_repo = MagicMock()
@@ -390,11 +395,16 @@ class TestWithRealRepository(unittest.TestCase):
     """Tests that run git on a temporary repository. Only the LLM call is mocked."""
 
     def setUp(self) -> None:
+        # Do not depend on the git configuration of whoever runs the tests.
+        env = patch.dict(
+            os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        )
+        env.start()
+        self.addCleanup(env.stop)
         temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(temp_dir.cleanup)
         self.repo = git.Repo.init(temp_dir.name, initial_branch="main")
         self.addCleanup(self.repo.close)
-        # Do not depend on the git configuration of whoever runs the tests.
         with self.repo.config_writer() as config:
             config.set_value("user", "name", "Test")
             config.set_value("user", "email", "test@example.com")
@@ -434,6 +444,39 @@ class TestWithRealRepository(unittest.TestCase):
         for text in (stat, diff):
             self.assertIn("feature.txt", text)
             self.assertNotIn("main_only.txt", text)
+
+    def test_git_settings_do_not_change_diff_or_stat(self) -> None:
+        self._commit("shared.txt", b"changed\n", "Change shared file")
+        attributes = os.path.join(self.repo.git_dir, "info", "attributes")
+        os.makedirs(os.path.dirname(attributes), exist_ok=True)
+        with open(attributes, "w", encoding="utf-8") as f:
+            f.write("*.txt diff=custom\n")
+
+        def read() -> tuple:
+            return (
+                get_diff_stat(self.repo, "main", "feature"),
+                get_diff(self.repo, "main", "feature"),
+            )
+
+        expected = read()
+        self.assertIn("diff --git a/shared.txt b/shared.txt", expected[1][0])
+        for key, value in (
+            ("color.ui", "always"),
+            ("diff.external", "echo"),
+            ("diff.noprefix", "true"),
+            ("diff.mnemonicPrefix", "true"),
+            ("diff.relative", "true"),
+            ("diff.custom.command", "echo"),
+            ("diff.custom.textconv", "echo"),
+        ):
+            with self.subTest(key=key):
+                self.repo.git.config("--local", key, value)
+                actual = read()
+                self.repo.git.config("--local", "--unset", key)
+                self.assertEqual(actual, expected)
+        with self.subTest(key="GIT_EXTERNAL_DIFF"):
+            with patch.dict(os.environ, {"GIT_EXTERNAL_DIFF": "echo"}):
+                self.assertEqual(read(), expected)
 
     def test_prompt_is_encodable_with_non_utf8_diff_and_empty_message(self) -> None:
         self._commit("latin1.txt", b"caf\xe9\n", "")
