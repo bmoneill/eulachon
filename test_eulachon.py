@@ -864,6 +864,13 @@ class TestMainOutput(MainTestCase):
         with open(path, encoding="utf-8") as f:
             self.assertEqual(f.read(), "from claude")
 
+    def test_changelog_is_not_lost_when_output_fails(self) -> None:
+        path = os.path.join(self.home, "missing", "CHANGELOG.md")
+        status, stdout, stderr = self.run_main("--output", path)
+        self.assertEqual((status, stdout), (1, "from claude\n"))
+        self.assertIn("Error: ", stderr)
+        self.assertIn(path, stderr)
+
     def test_generation_errors_are_reported_without_traceback(self) -> None:
         for error in (ValueError, EnvironmentError, ImportError, RuntimeError):
             with self.subTest(error=error):

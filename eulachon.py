@@ -544,6 +544,30 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def write_changelog(changelog: str, output: str | None) -> None:
+    """Write the changelog to a file, or to stdout if no file is given.
+
+    If the file cannot be written, the changelog is printed to stdout instead
+    and the program exits with status 1.
+
+    Args:
+        changelog: The generated changelog.
+        output: Path of the file to write, if any.
+    """
+    if not output:
+        print(changelog)
+        return
+
+    try:
+        with open(output, "w", encoding="utf-8") as f:
+            f.write(changelog)
+    except OSError as exc:
+        print(f"Error: Could not write the changelog: {exc}", file=sys.stderr)
+        print(changelog)
+        sys.exit(1)
+    print(f"Changelog written to {output}", file=sys.stderr)
+
+
 def main() -> None:
     """Entry point for the CLI."""
     args = build_parser().parse_args()
@@ -567,12 +591,7 @@ def main() -> None:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    if args.output:
-        with open(args.output, "w", encoding="utf-8") as f:
-            f.write(changelog)
-        print(f"Changelog written to {args.output}", file=sys.stderr)
-    else:
-        print(changelog)
+    write_changelog(changelog, args.output)
 
 
 if __name__ == "__main__":
