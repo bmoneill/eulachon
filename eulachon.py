@@ -483,7 +483,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=textwrap.dedent("""\
             examples:
               %(prog)s --base main --head feature/my-feature
-              %(prog)s --base v1.0.0 --head v1.1.0 --provider openai --model gpt-4o
+              %(prog)s --base v1.0.0 --head v1.1.0 --provider openai --model gpt-6.1-terra
               %(prog)s --base main --head HEAD --provider anthropic --output CHANGELOG.md
 
             API key, first match wins:
