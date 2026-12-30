@@ -16,6 +16,9 @@ import git
 
 from eulachon import (
     CLAUDE_MODEL,
+    DIFF_CHARS_PER_LINE,
+    DIFF_OPTIONS,
+    MAX_DIFF_LINE_CHARS,
     MAX_DIFF_LINES,
     OPENAI_MODEL,
     build_prompt,
@@ -191,7 +194,9 @@ class TestGetDiffStat(unittest.TestCase):
 
         result = get_diff_stat(mock_repo, "main", "feature")
 
-        mock_repo.git.diff.assert_called_once_with("main...feature", stat=True)
+        mock_repo.git.diff.assert_called_once_with(
+            *DIFF_OPTIONS, "main...feature", stat=True
+        )
         self.assertEqual(result, expected)
 
     def test_passes_refs_through(self) -> None:
@@ -200,7 +205,9 @@ class TestGetDiffStat(unittest.TestCase):
 
         get_diff_stat(mock_repo, "v1.0.0", "HEAD")
 
-        mock_repo.git.diff.assert_called_once_with("v1.0.0...HEAD", stat=True)
+        mock_repo.git.diff.assert_called_once_with(
+            *DIFF_OPTIONS, "v1.0.0...HEAD", stat=True
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -239,13 +246,13 @@ class TestGetDiff(unittest.TestCase):
         self.assertFalse(truncated)
         self.assertEqual(len(result.splitlines()), 10)
 
-    def test_calls_git_diff_without_extra_flags(self) -> None:
+    def test_calls_git_diff_with_format_options_only(self) -> None:
         mock_repo = MagicMock()
         mock_repo.git.diff.return_value = ""
 
         get_diff(mock_repo, "v1.0", "v2.0")
 
-        mock_repo.git.diff.assert_called_once_with("v1.0...v2.0")
+        mock_repo.git.diff.assert_called_once_with(*DIFF_OPTIONS, "v1.0...v2.0")
 
     def test_handles_empty_diff(self) -> None:
         mock_repo = MagicMock()
@@ -264,6 +271,60 @@ class TestGetDiff(unittest.TestCase):
 
         self.assertEqual(result, "a\r\nb\x0cc\u2028d")
         self.assertTrue(truncated)
+
+    def test_ordinary_lines_are_not_cut_by_character_limit(self) -> None:
+        mock_repo = MagicMock()
+        diff_text = "\n".join(["+" + "x" * 79] * MAX_DIFF_LINES)
+        mock_repo.git.diff.return_value = diff_text
+
+        result, truncated = get_diff(mock_repo, "main", "feature")
+
+        self.assertEqual(result, diff_text)
+        self.assertFalse(truncated)
+
+    def test_character_limit_cuts_at_line_boundary(self) -> None:
+        mock_repo = MagicMock()
+        limit = 10 * DIFF_CHARS_PER_LINE
+        first = "header\n+short"
+        for diff_text, expected in (
+            (f"{first}\n+{'x' * 3_000_000}", first),
+            # Lines that fill the limit exactly are kept.
+            (f"{'x' * limit}\nmore", "x" * limit),
+            (f"{'x' * (limit - 2)}\ny\nmore", f"{'x' * (limit - 2)}\ny"),
+        ):
+            with self.subTest(expected=expected[-10:]):
+                mock_repo.git.diff.return_value = diff_text
+                result = get_diff(mock_repo, "main", "feature", max_lines=10)
+                self.assertEqual(result, (expected, True))
+
+    def test_character_limit_cuts_inside_first_line(self) -> None:
+        mock_repo = MagicMock()
+        mock_repo.git.diff.return_value = "x" * 3_000_000
+
+        result, truncated = get_diff(mock_repo, "main", "feature", max_lines=10)
+
+        self.assertEqual(result, "x" * 10 * DIFF_CHARS_PER_LINE)
+        self.assertTrue(truncated)
+
+    def test_shortens_long_lines_and_keeps_what_follows(self) -> None:
+        mock_repo = MagicMock()
+        kept = "+" + "x" * (MAX_DIFF_LINE_CHARS - 1)
+        mock_repo.git.diff.return_value = f"{kept}{'x' * 3_000_000}\n+after"
+
+        result, truncated = get_diff(mock_repo, "main", "feature")
+
+        self.assertEqual(result, f"{kept} [... 3000000 more characters]\n+after")
+        self.assertFalse(truncated)
+
+    def test_keeps_line_of_exactly_the_maximum_length(self) -> None:
+        mock_repo = MagicMock()
+        diff_text = "x" * MAX_DIFF_LINE_CHARS + "\n+after"
+        mock_repo.git.diff.return_value = diff_text
+
+        result, truncated = get_diff(mock_repo, "main", "feature")
+
+        self.assertEqual(result, diff_text)
+        self.assertFalse(truncated)
 
 
 # ---------------------------------------------------------------------------
@@ -391,11 +452,16 @@ class TestWithRealRepository(unittest.TestCase):
     """Tests that run git on a temporary repository. Only the LLM call is mocked."""
 
     def setUp(self) -> None:
+        # Do not depend on the git configuration of whoever runs the tests.
+        env = patch.dict(
+            os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        )
+        env.start()
+        self.addCleanup(env.stop)
         temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(temp_dir.cleanup)
         self.repo = git.Repo.init(temp_dir.name, initial_branch="main")
         self.addCleanup(self.repo.close)
-        # Do not depend on the git configuration of whoever runs the tests.
         with self.repo.config_writer() as config:
             config.set_value("user", "name", "Test")
             config.set_value("user", "email", "test@example.com")
@@ -429,12 +495,76 @@ class TestWithRealRepository(unittest.TestCase):
             )
         return mock_gen.call_args[0][0]
 
+    def test_huge_line_does_not_hide_later_files(self) -> None:
+        self._commit("a.min.js", b"x" * 3_000_000 + b"\n", "Add minified file")
+        prompt = self._generate("main", "feature")
+        self.assertIn("more characters]", prompt)
+        self.assertIn("+++ b/feature.txt\n@@ -0,0 +1 @@\n+feature\n", prompt)
+        self.assertLess(len(prompt), 10_000)
+
     def test_ignores_changes_made_only_on_base(self) -> None:
         stat = get_diff_stat(self.repo, "main", "feature")
         diff, _ = get_diff(self.repo, "main", "feature")
         for text in (stat, diff):
             self.assertIn("feature.txt", text)
             self.assertNotIn("main_only.txt", text)
+
+    def test_git_settings_do_not_change_diff_or_stat(self) -> None:
+        self._commit("shared.txt", b"changed\n", "Change shared file")
+        attributes = os.path.join(self.repo.git_dir, "info", "attributes")
+        os.makedirs(os.path.dirname(attributes), exist_ok=True)
+        with open(attributes, "w", encoding="utf-8") as f:
+            f.write("*.txt diff=custom\n")
+
+        def read() -> tuple:
+            return (
+                get_diff_stat(self.repo, "main", "feature"),
+                get_diff(self.repo, "main", "feature"),
+            )
+
+        expected = read()
+        self.assertIn("diff --git a/shared.txt b/shared.txt", expected[1][0])
+        for key, value in (
+            ("color.ui", "always"),
+            ("diff.external", "echo"),
+            ("diff.noprefix", "true"),
+            ("diff.mnemonicPrefix", "true"),
+            ("diff.relative", "true"),
+            ("diff.custom.command", "echo"),
+            ("diff.custom.textconv", "echo"),
+        ):
+            with self.subTest(key=key):
+                self.repo.git.config("--local", key, value)
+                actual = read()
+                self.repo.git.config("--local", "--unset", key)
+                self.assertEqual(actual, expected)
+        with self.subTest(key="GIT_EXTERNAL_DIFF"):
+            with patch.dict(os.environ, {"GIT_EXTERNAL_DIFF": "echo"}):
+                self.assertEqual(read(), expected)
+
+    def test_raises_value_error_when_there_are_no_changes(self) -> None:
+        for base, head in (("main", "main"), ("feature", "feature~1")):
+            with self.subTest(base=base, head=head):
+                with patch("eulachon.generate_with_claude") as mock_gen:
+                    with self.assertRaises(ValueError) as ctx:
+                        generate_changelog(
+                            str(self.repo.working_dir),
+                            base,
+                            head,
+                            "anthropic",
+                            model="haiku",
+                            api_key="key",
+                            max_diff_lines=3000,
+                        )
+                mock_gen.assert_not_called()
+                self.assertIn("No changes found", str(ctx.exception))
+
+    def test_accepts_commits_without_file_changes(self) -> None:
+        self.repo.git.checkout("-b", "empty", "main")
+        self.repo.index.commit("Trigger release")
+        prompt = self._generate("main", "empty")
+        self.assertIn("Trigger release", prompt)
+        self.assertIn("(no file changes)", prompt)
 
     def test_prompt_is_encodable_with_non_utf8_diff_and_empty_message(self) -> None:
         self._commit("latin1.txt", b"caf\xe9\n", "")

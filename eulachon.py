@@ -21,6 +21,20 @@ import toml
 CLAUDE_MODEL = "claude-sonnet-4-6"
 OPENAI_MODEL = "gpt-6-luna"
 MAX_DIFF_LINES = 3000
+# Longer lines of a diff, such as minified code, are shortened to this length, so
+# that they do not crowd out the files after them.
+MAX_DIFF_LINE_CHARS = 1000
+# Limits the size of the whole diff to this number of characters times the maximum
+# number of lines.
+DIFF_CHARS_PER_LINE = 100
+# Keep the user's git settings from changing the format of the diff.
+DIFF_OPTIONS = (
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+)
 # Upper bound for one reply, including a reasoning model's hidden reasoning tokens.
 # The Anthropic SDK refuses non-streaming requests above about 21,000 tokens, and
 # gpt-4o accepts at most 16,384.
@@ -87,7 +101,23 @@ def get_diff_stat(repo: git.Repo, base: str, head: str) -> str:
     Returns:
         A multi-line string with file-change statistics.
     """
-    return repo.git.diff(f"{base}...{head}", stat=True)
+    return repo.git.diff(*DIFF_OPTIONS, f"{base}...{head}", stat=True)
+
+
+def shorten_line(line: str) -> str:
+    """Shorten a line of a diff to MAX_DIFF_LINE_CHARS characters.
+
+    Args:
+        line: The line to shorten.
+
+    Returns:
+        The line, unchanged if it is short enough, otherwise its start and a note of
+        how many characters were left out.
+    """
+    omitted = len(line) - MAX_DIFF_LINE_CHARS
+    if omitted <= 0:
+        return line
+    return f"{line[:MAX_DIFF_LINE_CHARS]} [... {omitted} more characters]"
 
 
 def get_diff(
@@ -99,7 +129,8 @@ def get_diff(
     """Return the unified diff of head since it diverged from base.
 
     Changes made only on base after the two diverged are not included. The diff is
-    truncated to max_lines.
+    truncated to max_lines, and to DIFF_CHARS_PER_LINE characters per line allowed.
+    Very long lines are shortened first, which does not count as truncating the diff.
 
     Args:
         repo: An open GitPython Repo object.
@@ -110,11 +141,16 @@ def get_diff(
     Returns:
         A tuple of (diff_text, was_truncated).
     """
-    full_diff: str = repo.git.diff(f"{base}...{head}")
-    lines = full_diff.split("\n")
-    if len(lines) > max_lines:
-        return "\n".join(lines[:max_lines]), True
-    return full_diff, False
+    raw_diff: str = repo.git.diff(*DIFF_OPTIONS, f"{base}...{head}")
+    lines = [shorten_line(line) for line in raw_diff.split("\n")]
+    full_diff = "\n".join(lines)
+    diff = "\n".join(lines[:max_lines])
+    max_chars = max_lines * DIFF_CHARS_PER_LINE
+    if len(diff) > max_chars:
+        # Keep the complete lines that fit, or part of the first line if none does.
+        end = diff.rfind("\n", 0, max_chars + 1)
+        diff = diff[: end if end > 0 else max_chars]
+    return diff, len(diff) < len(full_diff)
 
 
 def get_subject(commit: git.Commit) -> str:
@@ -391,13 +427,15 @@ def generate_changelog(
         model: The model identifier to use.
         api_key: API key for the provider.
         max_diff_lines: Maximum number of unified diff lines to include in the prompt.
+            The diff is also limited to DIFF_CHARS_PER_LINE times as many characters.
 
     Returns:
         The generated changelog as a Markdown-formatted string.
 
     Raises:
         ValueError: If provider is not 'anthropic' or 'openai', if repo_path is not
-            a valid git repository, or if base and head cannot be compared.
+            a valid git repository, if base and head cannot be compared, or if
+            there are no changes between them.
         ImportError: If the required provider package is not installed.
     """
 
@@ -420,6 +458,11 @@ def generate_changelog(
         diff, diff_truncated = get_diff(repo, base, head, max_lines=max_diff_lines)
     except git.GitError as exc:
         raise ValueError(f"Cannot compare '{base}' and '{head}': {exc}") from exc
+
+    if not commits and not diff:
+        raise ValueError(
+            f"No changes found. '{head}' has no commits that are not in '{base}'."
+        )
 
     prompt = build_prompt(commits, stat, diff, diff_truncated, base, head)
 
