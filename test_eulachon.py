@@ -29,12 +29,13 @@ from eulachon import (
     get_config_path,
     load_config,
     main,
+    write_changelog,
     write_default_config,
 )
 
 import importlib.metadata
 import io
-import tempfile
+import subprocess
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -994,9 +995,19 @@ class TestMainProviderSelection(MainTestCase):
             'anthropic_api_key = "none"\nanthropic_api_key_env = "none"\n'
             'openai_api_key = "none"\nopenai_api_key_env = "none"\n'
         )
-        self.assertIn("disabled", self.assert_fails("--api-key", "cli-key"))
+        os.environ["ANTHROPIC_API_KEY"] = "ant-key"
+        os.environ["OPENAI_API_KEY"] = "oai-key"
+        self.assertIn(
+            f"No API key found for anthropic or openai. Add a key to {self.config_file}",
+            self.assert_fails(),
+        )
 
     # --- explicit selection ---
+
+    def test_disabled_provider_can_be_used_explicitly(self) -> None:
+        self.write_config('openai_api_key = "none"\nopenai_api_key_env = "none"\n')
+        self.run_main("--provider", "openai", "--api-key", "cli-key")
+        self.assert_openai_called(OPENAI_MODEL, "cli-key")
 
     def test_each_provider_gets_only_its_own_key_and_model(self) -> None:
         self.write_config(
@@ -1071,16 +1082,15 @@ class TestMainPrecedence(MainTestCase):
         self.run_main()
         self.assert_claude_called(CLAUDE_MODEL, "config-key")
 
-    def test_cli_key_without_provider_uses_first_enabled_provider(self) -> None:
-        self.run_main("--api-key", "cli-key")
-        self.assert_claude_called(CLAUDE_MODEL, "cli-key")
-
-        self.mock_claude.reset_mock()
-        self.write_config(
-            'anthropic_api_key = "none"\nanthropic_api_key_env = "none"\n'
-        )
-        self.run_main("--api-key", "cli-key")
-        self.assert_openai_called(OPENAI_MODEL, "cli-key")
+    def test_cli_key_requires_provider(self) -> None:
+        os.environ["ANTHROPIC_API_KEY"] = "env-key"
+        status, stdout, stderr = self.run_main("--api-key", "cli-key")
+        self.assertEqual((status, stdout), (2, ""))
+        self.assertIn("--api-key requires --provider", stderr)
+        self.assertNotIn("cli-key", stderr)
+        self.mock_claude.assert_not_called()
+        self.mock_openai.assert_not_called()
+        self.assertEqual(os.listdir(self.home), [])  # no config file written
 
     def test_no_key_explains_how_to_supply_one(self) -> None:
         self.write_config("")
@@ -1089,9 +1099,10 @@ class TestMainPrecedence(MainTestCase):
             "ANTHROPIC_API_KEY",
             "OPENAI_API_KEY",
             self.config_file,
-            "--api-key",
+            "--provider and --api-key",
         ):
             self.assertIn(hint, stderr)
+        self.assertNotIn("--provider", self.assert_fails("--provider", "openai"))
 
     def test_key_set_as_variable_name_by_mistake_is_not_printed(self) -> None:
         self.write_config('anthropic_api_key_env = "sk-ant-secret"\n')
@@ -1112,7 +1123,7 @@ class TestMainPrecedence(MainTestCase):
         ):
             with self.subTest(config=config, args=args):
                 self.write_config(config)
-                self.run_main("--api-key", "key", *args)
+                self.run_main("--provider", "openai", "--api-key", "key", *args)
                 self.assertEqual(
                     self.mock_get_diff.call_args[1]["max_lines"], expected
                 )
@@ -1235,11 +1246,79 @@ class TestMainOutput(MainTestCase):
         self.assertIn("Error: ", stderr)
         self.assertIn(path, stderr)
 
+    def test_output_file_with_lone_surrogate(self) -> None:
+        self.mock_claude.return_value = "a \ud83d \u2192 b"
+        path = os.path.join(self.home, "CHANGELOG.md")
+        self.assertEqual(self.run_main("--output", path)[0], 0)
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "a ? \u2192 b")
+
     def test_generation_errors_are_reported_without_traceback(self) -> None:
         for error in (ValueError, EnvironmentError, ImportError, RuntimeError):
             with self.subTest(error=error):
                 self.mock_claude.side_effect = error("it broke")
                 self.assertEqual(self.run_main(), (1, "", "Error: it broke\n"))
+
+
+class TestStdoutEncoding(unittest.TestCase):
+    """Tests for write_changelog in a real process, as StringIO never encodes."""
+
+    def _write(
+        self, changelog: str, encoding: str, output: str | None = None
+    ) -> tuple[int, bytes, bytes]:
+        """Call write_changelog and return (exit status, stdout, stderr)."""
+        code = f"import eulachon; eulachon.write_changelog({changelog!a}, {output!r})"
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=os.path.dirname(os.path.abspath(__file__)),
+            env={**os.environ, "PYTHONIOENCODING": encoding},
+            capture_output=True,
+            check=False,
+        )
+        return result.returncode, result.stdout, result.stderr
+
+    def test_utf_8_is_unchanged(self) -> None:
+        text = "caf\u00e9 \u2192 \U0001f41f"
+        expected = f"{text}{os.linesep}".encode("utf-8")
+        self.assertEqual(self._write(text, "utf-8"), (0, expected, b""))
+
+    def test_unsupported_characters_are_replaced(self) -> None:
+        for encoding, text, expected in (
+            ("ascii", "caf\u00e9 \u2192 b", b"caf? ? b"),
+            ("cp1252", "caf\u00e9 \u2192 b", b"caf\xe9 ? b"),
+            ("utf-8", "a \ud83d b", b"a ? b"),
+        ):
+            with self.subTest(encoding=encoding):
+                status, stdout, stderr = self._write(text, encoding)
+                self.assertEqual((status, stdout.rstrip()), (0, expected))
+                self.assertIn(b"Warning: Replaced characters", stderr)
+
+    def test_error_handler_of_stdout_is_kept(self) -> None:
+        status, stdout, stderr = self._write("a \u2192", "ascii:backslashreplace")
+        self.assertEqual((status, stdout.rstrip(), stderr), (0, b"a \\u2192", b""))
+
+    def test_fallback_after_failed_output(self) -> None:
+        path = os.path.join("missing", "CHANGELOG.md")
+        status, stdout, stderr = self._write("a \u2192 b", "ascii", path)
+        self.assertEqual((status, stdout.rstrip()), (1, b"a ? b"))
+        self.assertIn(b"Error: Could not write the changelog", stderr)
+
+    def test_stdout_without_encoding_attribute(self) -> None:
+        written: list[str] = []
+
+        class AsciiStream:
+            """Minimal stream that only accepts ASCII."""
+
+            def write(self, text: str) -> None:
+                text.encode("ascii")
+                written.append(text)
+
+        with (
+            patch("sys.stdout", AsciiStream()),
+            patch("sys.stderr", new_callable=io.StringIO),
+        ):
+            write_changelog("a \u2192 b", None)
+        self.assertEqual("".join(written), "a ? b\n")
 
 
 class TestMainHelpAndVersion(MainTestCase):

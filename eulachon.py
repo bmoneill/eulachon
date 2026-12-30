@@ -565,15 +565,12 @@ def resolve_api_key(config: dict, provider: str) -> str | None:
     return env_key or config[f"{provider}_api_key"] or None
 
 
-def resolve_provider(
-    config: dict, provider: str | None, api_key: str | None
-) -> tuple[str, str]:
-    """Choose the provider and the API key to use for it.
+def resolve_provider(config: dict, provider: str | None) -> tuple[str, str]:
+    """Choose the provider and look up its API key.
 
     Args:
         config: The merged configuration.
         provider: Provider given on the command line, if any.
-        api_key: API key given on the command line, if any.
 
     Returns:
         A tuple of (provider, api_key).
@@ -582,24 +579,9 @@ def resolve_provider(
         ValueError: If there is no API key for the provider, or for any provider
             if none was given.
     """
-    if provider:
-        candidates = [provider]
-    else:
-        # A provider is disabled if both of its key settings are "none"
-        candidates = [
-            name
-            for name in PROVIDERS
-            if config[f"{name}_api_key"] is not None
-            or config[f"{name}_api_key_env"] is not None
-        ]
-    if not candidates:
-        raise ValueError(
-            f"All providers are disabled in {get_config_path()}. "
-            "Enable one there, or pass --provider and --api-key."
-        )
-
+    candidates = [provider] if provider else PROVIDERS
     for name in candidates:
-        key = (api_key or "").strip() or resolve_api_key(config, name)
+        key = resolve_api_key(config, name)
         if key:
             return name, key
 
@@ -608,8 +590,9 @@ def resolve_provider(
     env_hint = " or ".join(name for name in env_names if name.isidentifier())
     raise ValueError(
         f"No API key found for {' or '.join(candidates)}. "
-        + (f"Set the environment variable {env_hint}, or " if env_hint else "")
-        + f"add a key to {get_config_path()}, or pass --api-key."
+        + (f"Set the environment variable {env_hint}, or add" if env_hint else "Add")
+        + f" a key to {get_config_path()}, or pass "
+        + ("--api-key." if provider else "--provider and --api-key.")
     )
 
 
@@ -646,7 +629,7 @@ def build_parser() -> argparse.ArgumentParser:
               %(prog)s --base main --head HEAD --provider anthropic --output CHANGELOG.md
 
             API key, first match wins:
-              1. --api-key
+              1. --api-key (requires --provider)
               2. the environment variable ANTHROPIC_API_KEY or OPENAI_API_KEY
                  (the config file can name a different one)
               3. anthropic_api_key or openai_api_key in the config file
@@ -701,10 +684,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--api-key",
         metavar="KEY",
-        help=(
-            "API key for the provider; without --provider it is used for the "
-            "first provider that is not disabled in the config file"
-        ),
+        help="API key for the provider; requires --provider",
     )
     parser.add_argument(
         "--max-diff-lines",
@@ -723,6 +703,26 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def print_changelog(changelog: str) -> None:
+    """Print the changelog to stdout.
+
+    Characters that stdout's encoding lacks are replaced by '?', with a warning,
+    so that the changelog is not lost.
+
+    Args:
+        changelog: The generated changelog.
+    """
+    try:
+        print(changelog)
+    except UnicodeEncodeError:
+        encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+        print(changelog.encode(encoding, errors="replace").decode(encoding))
+        print(
+            f"Warning: Replaced characters that cannot be printed as {encoding}",
+            file=sys.stderr,
+        )
+
+
 def write_changelog(changelog: str, output: str | None) -> None:
     """Write the changelog to a file, or to stdout if no file is given.
 
@@ -734,26 +734,34 @@ def write_changelog(changelog: str, output: str | None) -> None:
         output: Path of the file to write, if any.
     """
     if not output:
-        print(changelog)
+        print_changelog(changelog)
         return
 
     try:
-        with open(output, "w", encoding="utf-8") as f:
+        # Only lone surrogates cannot be encoded as UTF-8
+        with open(output, "w", encoding="utf-8", errors="replace") as f:
             f.write(changelog)
     except OSError as exc:
         print(f"Error: Could not write the changelog: {exc}", file=sys.stderr)
-        print(changelog)
+        print_changelog(changelog)
         sys.exit(1)
     print(f"Changelog written to {output}", file=sys.stderr)
 
 
 def main() -> None:
     """Entry point for the CLI."""
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
+    provider = args.provider
+    api_key = (args.api_key or "").strip()
+    if api_key and not provider:
+        # Guessing could send the key to the wrong company
+        parser.error("--api-key requires --provider")
 
     try:
         config = load_config(get_config_path())
-        provider, api_key = resolve_provider(config, args.provider, args.api_key)
+        if not api_key:
+            provider, api_key = resolve_provider(config, provider)
         max_diff_lines = args.max_diff_lines
         if max_diff_lines is None:
             max_diff_lines = config["max_diff_lines"]
