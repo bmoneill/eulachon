@@ -21,8 +21,11 @@ import toml
 CLAUDE_MODEL = "claude-sonnet-4-6"
 OPENAI_MODEL = "gpt-6-luna"
 MAX_DIFF_LINES = 3000
-# Limits the size of a diff with very long lines, such as minified code, to this
-# number of characters times the maximum number of lines.
+# Longer lines of a diff, such as minified code, are shortened to this length, so
+# that they do not crowd out the files after them.
+MAX_DIFF_LINE_CHARS = 1000
+# Limits the size of the whole diff to this number of characters times the maximum
+# number of lines.
 DIFF_CHARS_PER_LINE = 100
 # Keep the user's git settings from changing the format of the diff.
 DIFF_OPTIONS = (
@@ -101,6 +104,22 @@ def get_diff_stat(repo: git.Repo, base: str, head: str) -> str:
     return repo.git.diff(*DIFF_OPTIONS, f"{base}...{head}", stat=True)
 
 
+def shorten_line(line: str) -> str:
+    """Shorten a line of a diff to MAX_DIFF_LINE_CHARS characters.
+
+    Args:
+        line: The line to shorten.
+
+    Returns:
+        The line, unchanged if it is short enough, otherwise its start and a note of
+        how many characters were left out.
+    """
+    omitted = len(line) - MAX_DIFF_LINE_CHARS
+    if omitted <= 0:
+        return line
+    return f"{line[:MAX_DIFF_LINE_CHARS]} [... {omitted} more characters]"
+
+
 def get_diff(
     repo: git.Repo,
     base: str,
@@ -111,6 +130,7 @@ def get_diff(
 
     Changes made only on base after the two diverged are not included. The diff is
     truncated to max_lines, and to DIFF_CHARS_PER_LINE characters per line allowed.
+    Very long lines are shortened first, which does not count as truncating the diff.
 
     Args:
         repo: An open GitPython Repo object.
@@ -121,8 +141,10 @@ def get_diff(
     Returns:
         A tuple of (diff_text, was_truncated).
     """
-    full_diff: str = repo.git.diff(*DIFF_OPTIONS, f"{base}...{head}")
-    diff = "\n".join(full_diff.split("\n")[:max_lines])
+    raw_diff: str = repo.git.diff(*DIFF_OPTIONS, f"{base}...{head}")
+    lines = [shorten_line(line) for line in raw_diff.split("\n")]
+    full_diff = "\n".join(lines)
+    diff = "\n".join(lines[:max_lines])
     max_chars = max_lines * DIFF_CHARS_PER_LINE
     if len(diff) > max_chars:
         # Keep the complete lines that fit, or part of the first line if none does.

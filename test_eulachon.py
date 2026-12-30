@@ -18,6 +18,7 @@ from eulachon import (
     CLAUDE_MODEL,
     DIFF_CHARS_PER_LINE,
     DIFF_OPTIONS,
+    MAX_DIFF_LINE_CHARS,
     MAX_DIFF_LINES,
     OPENAI_MODEL,
     build_prompt,
@@ -304,6 +305,26 @@ class TestGetDiff(unittest.TestCase):
         self.assertEqual(result, "x" * 10 * DIFF_CHARS_PER_LINE)
         self.assertTrue(truncated)
 
+    def test_shortens_long_lines_and_keeps_what_follows(self) -> None:
+        mock_repo = MagicMock()
+        kept = "+" + "x" * (MAX_DIFF_LINE_CHARS - 1)
+        mock_repo.git.diff.return_value = f"{kept}{'x' * 3_000_000}\n+after"
+
+        result, truncated = get_diff(mock_repo, "main", "feature")
+
+        self.assertEqual(result, f"{kept} [... 3000000 more characters]\n+after")
+        self.assertFalse(truncated)
+
+    def test_keeps_line_of_exactly_the_maximum_length(self) -> None:
+        mock_repo = MagicMock()
+        diff_text = "x" * MAX_DIFF_LINE_CHARS + "\n+after"
+        mock_repo.git.diff.return_value = diff_text
+
+        result, truncated = get_diff(mock_repo, "main", "feature")
+
+        self.assertEqual(result, diff_text)
+        self.assertFalse(truncated)
+
 
 # ---------------------------------------------------------------------------
 # build_prompt
@@ -472,6 +493,13 @@ class TestWithRealRepository(unittest.TestCase):
                 max_diff_lines=3000,
             )
         return mock_gen.call_args[0][0]
+
+    def test_huge_line_does_not_hide_later_files(self) -> None:
+        self._commit("a.min.js", b"x" * 3_000_000 + b"\n", "Add minified file")
+        prompt = self._generate("main", "feature")
+        self.assertIn("more characters]", prompt)
+        self.assertIn("+++ b/feature.txt\n@@ -0,0 +1 @@\n+feature\n", prompt)
+        self.assertLess(len(prompt), 10_000)
 
     def test_ignores_changes_made_only_on_base(self) -> None:
         stat = get_diff_stat(self.repo, "main", "feature")
