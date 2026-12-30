@@ -142,9 +142,7 @@ options:
   --model NAME          model to use (default: the provider's model in the
                         config file, or 'claude-sonnet-4-6' for anthropic,
                         'gpt-6-luna' for openai)
-  --api-key KEY         API key for the provider; without --provider it is
-                        used for the first provider that is not disabled in
-                        the config file
+  --api-key KEY         API key for the provider; requires --provider
   --max-diff-lines N    max diff lines to send to the LLM (default:
                         max_diff_lines in the config file, or 3000)
   --output FILE         write the changelog to a file instead of stdout
@@ -155,7 +153,7 @@ examples:
   eulachon --base main --head HEAD --provider anthropic --output CHANGELOG.md
 
 API key, first match wins:
-  1. --api-key
+  1. --api-key (requires --provider)
   2. the environment variable ANTHROPIC_API_KEY or OPENAI_API_KEY
      (the config file can name a different one)
   3. anthropic_api_key or openai_api_key in the config file
