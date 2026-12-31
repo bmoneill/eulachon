@@ -16,6 +16,7 @@
 - [Overview](#overview)
 - [Features](#features)
 - [Usage](#usage)
+- [Cost and speed](#cost-and-speed)
 - [Bugs](#bugs)
 - [License](#license)
 
@@ -163,6 +164,22 @@ config file:
   path, otherwise ~/.config/eulachon/config.toml. Created on the first run.
   Its settings override the built-in defaults; options override both.
 ```
+
+## Cost and speed
+
+Eulachon compared with `git log --oneline` on this repository, from `ffe6826` to
+`595f473`: 41 commits and about 2,400 lines of diff, sent without truncation.
+
+| | `git log --oneline` | eulachon (`claude-sonnet-4-6`) |
+| --- | --- | --- |
+| Time per run | 0.02 s | 37 s (30–40 s) |
+| Cost per run | $0 | $0.12 ($0.11–$0.12) |
+| Tokens per run | none | 31,895 in, 1,200–1,619 out |
+
+Median of three eulachon runs (range in parentheses), measured on December 31,
+2026 at $3 per million input tokens and $15 per million output tokens. Times
+leave out Python startup. `git log` was timed once. Cost and time depend on the
+size of the diff and the model.
 
 ## Bugs
 
