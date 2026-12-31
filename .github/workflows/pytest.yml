@@ -44,6 +44,7 @@ jobs:
   coveralls:
     needs: build
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - name: Finish Coveralls parallel build
         uses: coverallsapp/github-action@v2
