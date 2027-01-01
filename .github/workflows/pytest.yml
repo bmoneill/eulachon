@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main, testing]
 
+permissions:
+  contents: read
+
 jobs:
   build:
     # newer images do not have Python 3.9
